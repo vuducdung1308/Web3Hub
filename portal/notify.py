@@ -58,34 +58,45 @@ def _fmt_price(v: Optional[float]) -> str:
 
 
 def format_signal(ev: dict) -> str:
-    """One Telegram message for a signal_event row (as stored/broadcast)."""
+    """One Telegram message for a signal_event row (as stored/broadcast).
+
+    Line 1 is the whole trade — action, pair, price — so it reads in a glance
+    before the level moves. Everything after it is skippable context.
+    """
     sym = ev.get("symbol", "?")
     setup = ev.get("setup") or ""
     src = ev.get("source") or "portal"
-    tag = f"  ·  via {src}" if src != "portal" else ""
+    tag = f"  ·  {src}" if src != "portal" else ""
 
     if ev.get("kind") == "exit":
-        head = f"🔴 {sym}  EXIT · {setup.upper()}"
-        lines = [head, f"Price {_fmt_price(ev.get('price'))}"]
+        px = _fmt_price(ev.get("price") if ev.get("price") is not None else ev.get("entry"))
+        lines = [f"🔴 EXIT {sym} @ {px}{tag}"]
+        ctx = []
         if ev.get("entry") is not None:
-            lines.append(f"from entry {_fmt_price(ev['entry'])}")
+            ctx.append(f"entry {_fmt_price(ev['entry'])}")
+        if setup:
+            ctx.append(setup)
         if ev.get("rsi") is not None:
-            lines.append(f"RSI {ev['rsi']:.1f}")
-        return "\n".join(lines) + tag
+            ctx.append(f"RSI {ev['rsi']:.1f}")
+        if ctx:
+            lines.append(" · ".join(ctx))
+        return "\n".join(lines)
 
-    arrow = "🟢" if (ev.get("direction") or "").upper() == "LONG" else "🔻"
-    head = f"{arrow} {sym}  {ev.get('direction', '')} · {setup}"
-    lines = [head]
+    is_long = (ev.get("direction") or "").upper() == "LONG"
+    arrow = "🟢" if is_long else "🔻"
+    action = ev.get("direction") or ("LONG" if is_long else "SHORT")
+    entry = ev.get("entry") if ev.get("entry") is not None else ev.get("price")
+    lines = [f"{arrow} {action} {sym} @ {_fmt_price(entry)}{tag}"]
     if ev.get("entry") is not None:
-        lines.append(f"Entry {_fmt_price(ev['entry'])} · SL {_fmt_price(ev.get('stop_loss'))}")
-        lines.append(f"TP1 {_fmt_price(ev.get('take_profit_1'))} · TP2 {_fmt_price(ev.get('take_profit_2'))}")
-    elif ev.get("price") is not None:
-        lines.append(f"@ {_fmt_price(ev['price'])}")
-    ind = []
+        lines.append(
+            f"SL {_fmt_price(ev.get('stop_loss'))} · "
+            f"TP {_fmt_price(ev.get('take_profit_1'))} / {_fmt_price(ev.get('take_profit_2'))}"
+        )
+    ctx = [setup] if setup else []
     if ev.get("rsi") is not None:
-        ind.append(f"RSI {ev['rsi']:.1f}")
+        ctx.append(f"RSI {ev['rsi']:.1f}")
     if ev.get("adx") is not None:
-        ind.append(f"ADX {ev['adx']:.1f}")
-    if ind:
-        lines.append(" · ".join(ind))
-    return "\n".join(lines) + tag
+        ctx.append(f"ADX {ev['adx']:.1f}")
+    if ctx:
+        lines.append(" · ".join(ctx))
+    return "\n".join(lines)
