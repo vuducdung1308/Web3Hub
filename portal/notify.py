@@ -47,6 +47,37 @@ class Telegram:
             return False
 
 
+_ACRONYMS = {"rsi", "adx", "ema", "sma", "macd", "vwap", "atr", "bb", "obv"}
+
+
+def _setup_label(setup: str) -> str:
+    """`rsi_divergence` -> `RSI divergence` — readable but still compact."""
+    parts = (setup or "").replace("-", "_").split("_")
+    return " ".join(p.upper() if p.lower() in _ACRONYMS else p for p in parts if p)
+
+
+def _why(ev: dict, setup: str) -> str:
+    """One short rationale line: setup + the notable read on RSI / ADX.
+
+    Just enough to defend the entry in a glance — no raw indicator dump.
+    """
+    bits = []
+    label = _setup_label(setup)
+    if label:
+        bits.append(label)
+    rsi = ev.get("rsi")
+    if rsi is not None:
+        r = round(rsi)
+        zone = " oversold" if r < 35 else " overbought" if r > 65 else ""
+        bits.append(f"RSI {r}{zone}")
+    adx = ev.get("adx")
+    if adx is not None:
+        a = round(adx)
+        trend = " strong" if a >= 25 else " weak" if a < 20 else ""
+        bits.append(f"ADX {a}{trend}")
+    return "why: " + " · ".join(bits) if bits else ""
+
+
 def _fmt_price(v: Optional[float]) -> str:
     if v is None:
         return "–"
@@ -71,15 +102,11 @@ def format_signal(ev: dict) -> str:
     if ev.get("kind") == "exit":
         px = _fmt_price(ev.get("price") if ev.get("price") is not None else ev.get("entry"))
         lines = [f"🔴 EXIT {sym} @ {px}{tag}"]
-        ctx = []
+        why = _why(ev, setup)
         if ev.get("entry") is not None:
-            ctx.append(f"entry {_fmt_price(ev['entry'])}")
-        if setup:
-            ctx.append(setup)
-        if ev.get("rsi") is not None:
-            ctx.append(f"RSI {ev['rsi']:.1f}")
-        if ctx:
-            lines.append(" · ".join(ctx))
+            why = f"entry {_fmt_price(ev['entry'])}" + (f" · {why[5:]}" if why else "")
+        if why:
+            lines.append(why)
         return "\n".join(lines)
 
     is_long = (ev.get("direction") or "").upper() == "LONG"
@@ -92,11 +119,7 @@ def format_signal(ev: dict) -> str:
             f"SL {_fmt_price(ev.get('stop_loss'))} · "
             f"TP {_fmt_price(ev.get('take_profit_1'))} / {_fmt_price(ev.get('take_profit_2'))}"
         )
-    ctx = [setup] if setup else []
-    if ev.get("rsi") is not None:
-        ctx.append(f"RSI {ev['rsi']:.1f}")
-    if ev.get("adx") is not None:
-        ctx.append(f"ADX {ev['adx']:.1f}")
-    if ctx:
-        lines.append(" · ".join(ctx))
+    why = _why(ev, setup)
+    if why:
+        lines.append(why)
     return "\n".join(lines)
