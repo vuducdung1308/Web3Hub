@@ -217,17 +217,38 @@ def _recently_posted(symbol: str, state: dict[str, str], hours: int) -> bool:
     return datetime.now(timezone.utc) - posted_at < timedelta(hours=hours)
 
 
+def _post_to_square(key: str, label: str, post_text: str, chart_path, post, kind: str) -> str:
+    """Post to one Binance Square account. Never raises — returns a one-line result
+    the caller folds into its own status string."""
+    client = BinanceSquareClient(key)
+    try:
+        result = (
+            client.post_images(text=post_text, image_paths=[str(chart_path)])
+            if chart_path else client.post_text(text=post_text)
+        )
+        record_published_post(
+            post_id=result.id, share_link=result.share_link, title=post.title,
+            source_url=f"signals-auto-{kind}-{label}", had_cover_image=chart_path is not None,
+        )
+        return f"{label}: posted id={result.id} link={result.share_link}"
+    except BinanceSquareError as exc:
+        return f"{label}: post failed: {exc}"
+
+
 def _finalize_and_post(cfg: ContentSettings, post, make_chart, kind: str, chosen: str, telegram) -> str:
     """Shared tail for both the scheduled signals-auto scan and an instant watchlist
-    post: render the chart, publish, dedupe, log, notify. `dedupe` is re-read/written
-    here (not passed in) so a scheduled pass and a watchlist-triggered post can never
-    race past the same symbol's dedupe window against a stale in-memory copy."""
+    post: render the chart, publish (to the primary account, and to the second one too
+    if BINANCE_SQUARE_OPENAPI_KEY_2 is set — signals_auto is the only pipeline mirrored),
+    dedupe, log, notify. `dedupe` is re-read/written here (not passed in) so a scheduled
+    pass and a watchlist-triggered post can never race past the same symbol's dedupe
+    window against a stale in-memory copy."""
     from datetime import datetime, timezone
 
     post_text = post.body if kind == "signal" else f"{post.title}\n\n{post.body}"
 
     if cfg.dry_run:
-        return f"[DRY RUN] ({kind}) {chosen}: {post.title}"
+        accounts = "acc1+acc2" if cfg.binance_square_api_key_2 else "acc1"
+        return f"[DRY RUN] ({kind}, {accounts}) {chosen}: {post.title}"
 
     chart_path = None
     try:
@@ -235,24 +256,20 @@ def _finalize_and_post(cfg: ContentSettings, post, make_chart, kind: str, chosen
     except Exception as exc:
         log.warning("chart render failed (%s) — posting without one", exc)
 
-    client = BinanceSquareClient(cfg.binance_square_api_key)
-    try:
-        result = (
-            client.post_images(text=post_text, image_paths=[str(chart_path)])
-            if chart_path else client.post_text(text=post_text)
-        )
+    notes = [_post_to_square(cfg.binance_square_api_key, "acc1", post_text, chart_path, post, kind)]
+    if cfg.binance_square_api_key_2:
+        notes.append(_post_to_square(cfg.binance_square_api_key_2, "acc2", post_text, chart_path, post, kind))
+    summary = "; ".join(notes)
+
+    if any("posted id=" in n for n in notes):
         dedupe = _load_dedupe()
         dedupe[chosen] = datetime.now(timezone.utc).isoformat()
         _save_dedupe(dedupe)
-        record_published_post(
-            post_id=result.id, share_link=result.share_link, title=post.title,
-            source_url=f"signals-auto-{kind}", had_cover_image=chart_path is not None,
-        )
         _telegram_notify(telegram, f"📈 {kind}: {post.title}", post.body)
-        return f"{kind} {chosen} -> posted id={result.id} link={result.share_link}"
-    except BinanceSquareError as exc:
-        _telegram_notify(telegram, f"⚠️ {kind} failed: {post.title}", str(exc))
-        return f"{kind} {chosen} -> post failed: {exc}"
+    else:
+        _telegram_notify(telegram, f"⚠️ {kind} failed: {post.title}", summary)
+
+    return f"{kind} {chosen} -> {summary}"
 
 
 def post_signal_now(cfg: ContentSettings, signal, candles, telegram=None) -> str:

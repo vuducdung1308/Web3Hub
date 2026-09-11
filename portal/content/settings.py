@@ -34,6 +34,10 @@ class ContentSettings:
     openai_api_key: str
     gemini_api_key: str
     binance_square_api_key: str
+    # Optional second Binance Square account, mirrored for signals_auto ONLY (both the
+    # scheduled scan and the instant watchlist-triggered post) — news/hot_movers stay
+    # on the primary account. Blank = no mirroring, unchanged single-account behavior.
+    binance_square_api_key_2: str
     cryptopanic_api_key: str
     content_language: str
 
@@ -83,6 +87,7 @@ def load_content_settings() -> ContentSettings:
         openai_api_key=os.environ.get("OPENAI_API_KEY", ""),
         gemini_api_key=os.environ.get("GEMINI_API_KEY", ""),
         binance_square_api_key=os.environ.get("BINANCE_SQUARE_OPENAPI_KEY", ""),
+        binance_square_api_key_2=os.environ.get("BINANCE_SQUARE_OPENAPI_KEY_2", ""),
         cryptopanic_api_key=os.environ.get("CRYPTOPANIC_API_KEY", ""),
         content_language=os.environ.get("CONTENT_LANGUAGE", "en"),
         generate_images=_bool(os.environ.get("GENERATE_IMAGES"), default=True),

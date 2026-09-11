@@ -30,6 +30,16 @@ immediately, without waiting for the next scheduled pass (`portal/content/pipeli
 by symbol (`SIGNALS_AUTO_DEDUPE_HOURS`), so the same coin never posts twice within that
 window regardless of which one found it first.
 
+**Optional second Binance Square account.** Set `BINANCE_SQUARE_OPENAPI_KEY_2` (a
+separate key from that other account's own Creator Center) to mirror every signals_auto
+post (both trigger paths, both the entry-signal and market-read kinds) to it as well.
+news/hot_movers are NOT mirrored — they stay on the primary account only. The two
+accounts post independently (`portal/content/pipelines.py` `_post_to_square`): a failure
+on one never blocks the other, each is logged/notified on its own, and the second
+account has its own separate 100-posts/day quota. Leave it blank for the original
+single-account behavior. There's no second Chrome-extension login path — signals_auto
+always posts through the API for both accounts.
+
 Text format for an entry-signal post (`generate_signal_post`) — compact, since the attached
 chart already shows RSI/ADX/MACD/ATR/Volume/confidence:
 ```
@@ -101,6 +111,7 @@ Each pipeline can also be switched off individually without touching the others:
 | `CONTENT_LANGUAGE` | `en` | Post language (also used for the signals-auto TA post). |
 | `OPENAI_API_KEY` / `GEMINI_API_KEY` | *(none)* | Whichever a pipeline's `*_TEXT_PROVIDER` needs. |
 | `BINANCE_SQUARE_OPENAPI_KEY` | *(none)* | Required unless `CONTENT_DRY_RUN=1`. Get one at the Square Creator Center — posting-only, can't touch account assets or trading. |
+| `BINANCE_SQUARE_OPENAPI_KEY_2` | *(none)* | Optional second account, mirrored for signals_auto posts only (not news/hot_movers). Own key, own 100-posts/day quota. |
 | `CRYPTOPANIC_API_KEY` | *(none)* | Optional extra news source; RSS + Binance announcements work without it. |
 | `SQUARE_EXTENSION_ENABLED` | `false` | Prefer the Chrome-extension posting path (news/hot_movers only) for a real coin card. |
 | `GENERATE_IMAGES` / `IMAGE_PROVIDER` | `true` / `pollinations` | `pollinations` is free; `openai`/`gemini` need their own key + cost money per image (see `data/content/image_costs.json`). |
