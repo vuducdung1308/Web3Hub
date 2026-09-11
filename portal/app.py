@@ -318,12 +318,27 @@ async def trading_auto_cancel(body: AutoCancelRequest) -> dict:
 async def telegram_test() -> dict:
     if not poller.telegram.enabled:
         raise HTTPException(400, "Telegram not configured (TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID)")
-    ok = await asyncio.to_thread(
-        poller.telegram.send, "✅ Crypto Signal Portal — Telegram test. Signal alerts are on."
-    )
+    caption = "✅ Crypto Signal Portal — Telegram test. Signal alerts are on."
+    ok = with_chart = False
+    if settings.telegram_chart_image:
+        syms = store.watchlist_symbols() or ["BTCUSDT"]
+        try:
+            from .chart_img import render_signal_chart
+            candles = await asyncio.to_thread(klines_raw, syms[0], settings.timeframe, 160)
+            png = await asyncio.to_thread(
+                render_signal_chart, syms[0], settings.timeframe, candles, direction=""
+            )
+            if png:
+                ok = with_chart = await asyncio.to_thread(
+                    poller.telegram.send_photo, png, caption
+                )
+        except Exception:
+            log.exception("telegram-test chart render failed")
+    if not ok:
+        ok = await asyncio.to_thread(poller.telegram.send, caption)
     if not ok:
         raise HTTPException(502, "Telegram rejected the message — check the token / chat id")
-    return {"sent": True, "chat_id": settings.telegram_chat_id}
+    return {"sent": True, "chat_id": settings.telegram_chat_id, "with_chart": with_chart}
 
 
 @app.get("/api/engine-params")

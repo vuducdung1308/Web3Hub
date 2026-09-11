@@ -15,6 +15,7 @@ import requests
 log = logging.getLogger("portal.notify")
 
 _API = "https://api.telegram.org/bot{token}/sendMessage"
+_API_PHOTO = "https://api.telegram.org/bot{token}/sendPhoto"
 _TIMEOUT = 12
 
 
@@ -44,6 +45,25 @@ class Telegram:
             return True
         except Exception as exc:  # network, DNS, timeout...
             log.warning("telegram send error: %s", exc)
+            return False
+
+    def send_photo(self, png: bytes, caption: str = "") -> bool:
+        """Send a PNG with the message as its caption. Never raises."""
+        if not self.enabled or not png:
+            return False
+        try:
+            r = requests.post(
+                _API_PHOTO.format(token=self.token),
+                data={"chat_id": self.chat_id, "caption": caption[:1024]},
+                files={"photo": ("chart.png", png, "image/png")},
+                timeout=_TIMEOUT + 8,
+            )
+            if r.status_code != 200:
+                log.warning("telegram photo failed: %s %s", r.status_code, r.text[:200])
+                return False
+            return True
+        except Exception as exc:
+            log.warning("telegram photo error: %s", exc)
             return False
 
 

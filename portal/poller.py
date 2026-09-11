@@ -24,7 +24,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Deque, Dict, List, Optional, Set
 
 from . import bot_bridge as bb
-from .market import ticker_24hr
+from .chart_img import render_signal_chart
+from .market import klines_raw, ticker_24hr
 from .notify import Telegram, format_signal
 from .settings import PortalSettings
 from .store import Store
@@ -230,10 +231,40 @@ class Poller:
             return
         if ev.get("source") == "bot" and not self.s.telegram_include_bot_signals:
             return
+        text = format_signal(ev)
         try:
-            await asyncio.to_thread(self.telegram.send, format_signal(ev))
+            img = await self._render_signal_chart(ev)
+            if img:
+                ok = await asyncio.to_thread(self.telegram.send_photo, img, text)
+                if ok:
+                    return
+            await asyncio.to_thread(self.telegram.send, text)
         except Exception:
             log.exception("telegram notify failed")
+
+    async def _render_signal_chart(self, ev: dict) -> Optional[bytes]:
+        """Candlestick PNG (entry/SL/TP lines) for the push, or None to send text only."""
+        if not self.s.telegram_chart_image:
+            return None
+        sym = ev.get("symbol")
+        if not sym:
+            return None
+        try:
+            candles = await asyncio.to_thread(
+                klines_raw, sym, self.s.timeframe, 160
+            )
+        except Exception:
+            log.warning("chart klines fetch failed for %s", sym)
+            return None
+        entry = ev.get("entry")
+        return await asyncio.to_thread(
+            render_signal_chart, sym, self.s.timeframe, candles,
+            entry=entry if entry is not None else ev.get("price"),
+            stop_loss=ev.get("stop_loss"),
+            tp1=ev.get("take_profit_1"),
+            tp2=ev.get("take_profit_2"),
+            direction="EXIT" if ev.get("kind") == "exit" else (ev.get("direction") or ""),
+        )
 
     # ---------- auto-execute on signal (opt-in, with a cancel window) ----------
     async def _maybe_schedule_auto(self, ev: dict) -> None:

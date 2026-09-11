@@ -343,10 +343,14 @@ down, so you can still iterate. Edit `.env` then reload to pick up changes.
   payload per symbol; thereafter it receives `price_batch`, `indicators`, and `signal`
   messages. Reconnects automatically with backoff.
 - **Telegram.** If `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` are set, every new `signal`
-  event is also pushed to that chat (best‑effort, never blocks the loop). The first
-  signal‑loop pass only seeds state — it does not notify the backlog — so you only get
-  messages for signals that fire *after* startup. `POST /api/telegram-test` verifies the
-  wiring.
+  event is also pushed to that chat (best‑effort, never blocks the loop). Line 1 of the
+  message is the whole trade — action, pair, entry price — so it reads before the level
+  moves; SL/TP and a one‑line `why:` rationale follow. Unless `PORTAL_TELEGRAM_CHART_IMAGE`
+  is `false`, a rendered candlestick PNG (entry / SL / TP lines, last ~70 bars, drawn by a
+  pure‑Python encoder in `portal/chart_img.py` — no extra deps) is attached as the photo
+  and the text becomes its caption. The first signal‑loop pass only seeds state — it does
+  not notify the backlog — so you only get messages for signals that fire *after* startup.
+  `POST /api/telegram-test` verifies the wiring.
 - **Trading** (`portal/trading.py`). `dry-run` by default. An order is proposed by a
   click, checked against the guardrails, then either simulated (dry-run) or handed to
   Claude via the Anthropic Messages API with an `mcp_servers` connector to the Binance
@@ -376,6 +380,7 @@ All optional. Set via `.env` in the project root or as environment variables (en
 | `TELEGRAM_BOT_TOKEN` | *(none)* | Set with `TELEGRAM_CHAT_ID` to push a message for every signal the portal detects. Separate from the bot's own `TELEGRAM_*`. |
 | `TELEGRAM_CHAT_ID` | *(none)* | Target chat for the push. |
 | `PORTAL_TELEGRAM_INCLUDE_BOT` | `false` | Also push signals ingested from the bot's `output/signals/*.txt`. Leave off when `BOT_ROOT` is a real bot that already sends its own. |
+| `PORTAL_TELEGRAM_CHART_IMAGE` | `true` | Attach a rendered candlestick chart (entry / SL / TP lines) to each Telegram push. Pure‑Python, no deps. `false` = text only. |
 | `TRADE_MODE` | `dry-run` | `live` enables real spot orders via the MCP. |
 | `KILL_SWITCH` | `0` | Any truthy value blocks new OPENs (CLOSE stays allowed). |
 | `TRADE_NOTIONAL_USDT` | `10` | USDT per OPEN (manual or auto). |
@@ -483,7 +488,8 @@ backtest — never the live engine or the portal's own paper positions.
 │   ├── backfill.py     # parse output/signals/*.txt → signal rows
 │   ├── bot_health.py   # launchctl / log-mtime probe
 │   ├── chartlab.py     # S/R zones, trendlines, divergence, liquidity, volume profile
-│   ├── notify.py       # Telegram push for detected signals
+│   ├── notify.py       # Telegram push for detected signals (text + chart photo)
+│   ├── chart_img.py    # pure-Python candlestick PNG (entry/SL/TP) for the push
 │   ├── trading.py      # guardrails + dry-run + live executor (Claude + MCP) + P/L
 │   └── settings.py     # env-driven PortalSettings
 ├── docs/

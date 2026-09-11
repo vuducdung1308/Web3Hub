@@ -57,6 +57,8 @@ class PortalSettings:
     # Also push signals the portal ingested from the bot's output/signals/*.txt.
     # Leave false when BOT_ROOT points at a real bot that already sends its own.
     telegram_include_bot_signals: bool
+    # Attach a rendered candlestick PNG (entry/SL/TP lines) to each Telegram push.
+    telegram_chart_image: bool
 
 
 def load_portal_settings() -> PortalSettings:
@@ -87,6 +89,7 @@ def load_portal_settings() -> PortalSettings:
         telegram_bot_token=os.environ.get("TELEGRAM_BOT_TOKEN", "").strip(),
         telegram_chat_id=os.environ.get("TELEGRAM_CHAT_ID", "").strip(),
         telegram_include_bot_signals=_bool("PORTAL_TELEGRAM_INCLUDE_BOT", False),
+        telegram_chart_image=_bool("PORTAL_TELEGRAM_CHART_IMAGE", True),
     )
 
 
