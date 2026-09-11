@@ -21,7 +21,7 @@ from uuid import uuid4
 from . import _bot_path  # noqa: F401  (side effect: BOT_ROOT on sys.path)
 from .ai_rewriter import rewrite_news_item
 from .binance_square_client import BinanceSquareClient, BinanceSquareError
-from .chart_generator import generate_signal_chart
+from .chart_generator import generate_market_chart, generate_signal_chart
 from .coin_tags import extract_cashtags
 from .cost_tracker import record_image_cost
 from .hot_movers import fetch_hot_movers
@@ -33,12 +33,12 @@ from .image_generator import (
 )
 from .news_fetcher import fetch_hot_news
 from .settings import ContentSettings
-from .signal_writer import generate_signal_post
+from .signal_writer import generate_market_read_post, generate_signal_post
 from .square_extension_bridge import post_with_coin_card_via_extension
 from .state import load_posted_urls, mark_posted, record_published_post, DATA_DIR
 from .watermark import add_watermark
 from src.price_data import fetch_klines
-from src.signal_engine import compute_entry_signal
+from src.signal_engine import compute_entry_signal, market_snapshot
 
 log = logging.getLogger("portal.content")
 
@@ -244,7 +244,10 @@ def _finalize_and_post(cfg: ContentSettings, post, make_chart, kind: str, chosen
     window against a stale in-memory copy."""
     from datetime import datetime, timezone
 
-    post_text = post.body if kind == "signal" else f"{post.title}\n\n{post.body}"
+    # Both "signal" and "market-read" posts are fully self-contained in post.body
+    # (header/levels/reason baked in by signal_writer.py) — post.title is for
+    # internal logs/notifications only, never part of the posted text.
+    post_text = post.body
 
     if cfg.dry_run:
         accounts = "acc1+acc2" if cfg.binance_square_api_key_2 else "acc1"
@@ -335,14 +338,38 @@ def run_signals_auto(cfg: ContentSettings, telegram=None) -> str:
         if best is None or signal.confidence > best[0]:
             best = (signal.confidence, symbol, signal)
 
-    # Entry signals only — no "market read" filler post when nothing qualifies. Square
-    # only ever gets the compact BIG LONG/SHORT NOW format now; a quiet pass posts
-    # nothing and just waits for the next scan / the next watchlist-triggered signal.
-    if best is None:
-        return "no entry signal this pass — nothing to post"
+    if best is not None:
+        _, symbol, signal = best
+        candles = candle_cache[symbol]
+        post = generate_signal_post(signal, provider=provider, api_key=api_key, model=model, language=lang)
+        make_chart = lambda p: generate_signal_chart(signal, candles, p)  # noqa: E731
+        return _finalize_and_post(cfg, post, make_chart, "signal", symbol, telegram)
 
-    _, symbol, signal = best
-    candles = candle_cache[symbol]
-    post = generate_signal_post(signal, provider=provider, api_key=api_key, model=model, language=lang)
-    make_chart = lambda p: generate_signal_chart(signal, candles, p)  # noqa: E731
-    return _finalize_and_post(cfg, post, make_chart, "signal", symbol, telegram)
+    # No entry qualifies this pass -> a short (~10-line) "market read" on the most
+    # actionable major instead, so a quiet pass still posts something. Same compact
+    # visual grammar as the entry-signal format, just Price/Resistance/Support instead
+    # of Entry/SL/TP (there is no trade).
+    mr_best = None  # (score, symbol, snap, candles)
+    for symbol in major_syms:
+        if _recently_posted(symbol, dedupe, cfg.signals_auto_dedupe_hours):
+            continue
+        candles = candle_cache.get(symbol)
+        if candles is None:
+            try:
+                candles = fetch_klines(symbol, interval=tf, limit=300)
+            except Exception as exc:
+                log.info("signals-auto: %s klines failed (%s)", symbol, exc)
+                continue
+        snap = market_snapshot(symbol, tf, candles)
+        if snap is None:
+            continue
+        score = -abs(snap.adx - 30)  # closest to the tradeable 25-35 ADX band
+        if mr_best is None or score > mr_best[0]:
+            mr_best = (score, symbol, snap, candles)
+    if mr_best is None:
+        return "no entry signal and every major posted recently — nothing to post"
+
+    _, symbol, snap, candles = mr_best
+    post = generate_market_read_post(snap, provider=provider, api_key=api_key, model=model, language=lang)
+    make_chart = lambda p: generate_market_chart(snap, candles, p)  # noqa: E731
+    return _finalize_and_post(cfg, post, make_chart, "market-read", symbol, telegram)

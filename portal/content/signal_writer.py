@@ -458,50 +458,29 @@ def generate_signal_post(
 
 MARKET_READ_SYSTEM_PROMPT = """You are a technical-analysis editor for Binance Square.
 You receive the CURRENT indicator readout for one major coin. There is NO trade setup
-right now — your job is an honest read of where the chart stands, not a call to action.
-
-Per Binance Square's creator formula ("break down BTC's price action" is a valid topic):
-give at least ~50 words of real judgment so a reader gets the picture in 30 seconds.
+right now — write a short, honest read of where the chart stands, not a call to action.
 
 Requirements:
-- "intro": ONE plain sentence stating the coin and its current lean (e.g. "BTC is
-  range-bound on the 1h" / "ETH's 1h trend leans up but momentum is cooling"). No hype,
-  no emoji.
-- "reasons": 2-3 short standalone sentences on the current picture — what the EMA
-  stack, ADX, RSI and MACD are actually saying together, and whether price is near a
-  level that matters. Use ONLY the numbers provided. EMA20/50/200 are trend LINES, not
-  the price. Do NOT invent an entry, target or stop — there is no trade here.
-- Write in the language given below. NO markdown, no emoji.
-- Reply with ONLY a JSON object: "title" (short, includes the coin), "intro", "reasons"."""
-
-
-def _mr_watch_key(snap) -> str:
-    if snap.adx < 25:
-        return "range"
-    if snap.adx >= 35:
-        return "extended"
-    if snap.bias == "up-leaning":
-        if snap.rsi > 60:
-            return "up_stretched"
-        if snap.rsi < 40:
-            return "up_weak"
-        return "up_ready"
-    if snap.bias == "down-leaning":
-        return "down"
-    return "mixed"
+- "reason": a single string, AT MOST 2 short sentences / 2 lines total. State the
+  bias/lean and ONE concrete reason from the indicators (the EMA relationship, the RSI
+  zone, or the ADX reading — pick whichever is most telling). Plain and factual, no
+  hype, no emoji. Do NOT invent an entry, target or stop — there is no trade here.
+- Write in the language specified below.
+- NO markdown, no emoji.
+- Reply with ONLY a JSON object with 2 keys: "title" (short, includes the coin — used
+  only for internal logs/notifications, never shown in the post itself) and "reason"
+  (the string described above)."""
 
 
 def generate_market_read_post(
     snap, provider: str, api_key: str, model: str, language: str = "vi"
 ) -> SignalPost:
-    """A 'no trade right now, here's the read' post for a major coin — used as the
-    fallback content when no entry signal fired anywhere. `snap` is a
-    signal_engine.MarketSnapshot."""
+    """Compact format (same visual grammar as generate_signal_post, ~10 lines total):
+    header + Price/Resistance/Support + a <=2-line AI reason + disclaimer. No entry/SL/TP
+    — there is no trade. Fallback content when no entry signal fires anywhere. `snap` is
+    a signal_engine.MarketSnapshot."""
     lang_note = "Viết bằng tiếng Việt." if language == "vi" else "Write in English."
     d = _decimals_for(snap.price)
-    T = _ta(language)
-    base = _base_symbol(snap.symbol)
-
     user_prompt = (
         f"{lang_note}\n\n"
         f"Coin: {snap.symbol}\nTimeframe: {snap.timeframe}\n"
@@ -510,61 +489,33 @@ def generate_market_read_post(
         f"{_format_price(snap.ema50, d)} / {_format_price(snap.ema200, d)} — stacked {snap.bias}\n"
         f"RSI(14): {snap.rsi:.1f}\nADX(14): {snap.adx:.1f} (trend strength; <25 = range, 25-35 = tradeable, >35 = extended)\n"
         f"MACD histogram: {_fmt_small(snap.macd_histogram)}\n"
-        f"ATR(14): {snap.atr_pct * 100:.2f}% of price\n"
         f"20-bar high (resistance): {_format_price(snap.recent_high, d)} | "
         f"20-bar low (support): {_format_price(snap.recent_low, d)}\n"
         f"There is NO valid entry setup right now — write a read, not a call."
     )
     payload = generate_json(provider, MARKET_READ_SYSTEM_PROMPT, user_prompt, api_key, model)
-    title = strip_markdown(payload["title"]).strip()
-    intro = strip_markdown(payload.get("intro", "")).strip()
-    reasons = _as_reason_list(payload.get("reasons"))
-    numbered = "\n".join(f"{i + 1}) {r}" for i, r in enumerate(reasons))
-    context_body = f"{intro}\n\n{numbered}" if numbered else intro
 
-    L = _labels(language)
-    header = (
-        f"{_ic('header')}{T['mr_header']} — {base} ({snap.timeframe})\n"
-        f"{_ic('bias')}{T['bias']}: {T['mr_bias'].get(snap.bias, snap.bias)}\n"
-        f"{_ic('setup')}{T['setup']}: {T['mr_no_setup']}"
-    )
+    title = strip_markdown(payload.get("title", snap.symbol)).strip()
+    reason = strip_markdown(payload.get("reason", "")).strip()
+    reason = "\n".join([ln for ln in reason.splitlines() if ln.strip()][:2])  # hard cap: 2 lines
+
+    base = _base_symbol(snap.symbol)
+    head = f"🧭 MARKET READ - {snap.symbol}"
     levels = (
-        f"{_ic('levels')}{T['mr_levels_header']}\n"
-        f"{T['mr_price']}: {_format_price(snap.price, d)}\n"
-        f"{_ic('target')}{T['mr_resistance']}: {_format_price(snap.recent_high, d)}\n"
-        f"{_ic('invalidation')}{T['mr_support']}: {_format_price(snap.recent_low, d)}\n"
-        f"{_ic('ema')}EMA50 / EMA200: {_format_price(snap.ema50, d)} / {_format_price(snap.ema200, d)}"
-    )
-    e20 = _format_price(snap.ema20, d) if snap.ema20 else "-"
-    macd_desc = T["macd_bull"] if snap.macd_histogram > 0 else T["macd_bear"]
-    if snap.adx < 25:
-        adx_note = "below 25 — range, not a trend" if language != "vi" else "dưới 25 — đi ngang, chưa thành xu hướng"
-    elif snap.adx >= 35:
-        adx_note = "above 35 — trend may be extended" if language != "vi" else "trên 35 — xu hướng có thể đã căng"
-    else:
-        adx_note = T["adx_note"]
-    indicators = (
-        f"{_ic('indicators')}{T['ind_header']}\n"
-        f"{_ic('ema')}EMA 20/50/200: {e20} / {_format_price(snap.ema50, d)} / {_format_price(snap.ema200, d)}  "
-        f"({T['aligned']} {_align_words(snap.ema20, snap.ema50, snap.ema200, T)})\n"
-        f"{_ic('adx')}ADX(14): {snap.adx:.1f}  ({adx_note})\n"
-        f"{_ic('rsi')}{T['rsi_word']}: {snap.rsi:.1f}\n"
-        f"{_ic('macd')}MACD histogram: {_fmt_small(snap.macd_histogram)}  ({macd_desc})\n"
-        f"{_ic('atr')}{T['atr_line'].format(pct=snap.atr_pct * 100)}\n"
-        f"{_ic('volume')}{T['vol_line'].format(ratio=snap.volume_ratio)}"
+        f"📍 LEVELS\n"
+        f"Price: {_format_price(snap.price, d)}\n"
+        f"🎯 Resistance: {_format_price(snap.recent_high, d)}\n"
+        f"🛑 Support: {_format_price(snap.recent_low, d)}"
     )
     mr_disclaimer = (
         "Phân tích kỹ thuật tự động, không phải tín hiệu và không phải lời khuyên đầu tư. Hãy tự nghiên cứu." if language == "vi"
         else "Automated technical read, not a signal and not investment advice. Do your own research."
     )
-    watch = (
-        f"{_ic('rsi')}{T['mr_watch_header']}\n"
-        + T["mr_watch"][_mr_watch_key(snap)].format(adx=snap.adx, rsi=snap.rsi, high=_format_price(snap.recent_high, d))
-    )
-    body = (
-        f"{header}\n\n{context_body}\n\n{levels}\n\n{indicators}\n\n{watch}\n\n"
-        f"{_ic('caveat')}{T['mr_caveat']}\n{mr_disclaimer}\n\n{L['cta']}"
-    )
+
+    body = f"{head}\n{levels}"
+    if reason:
+        body += f"\n\n{reason}"
+    body += f"\n\n{mr_disclaimer}"
     body = ensure_tokens(body, [f"${base}"])
     return SignalPost(title=title, body=body)
 
