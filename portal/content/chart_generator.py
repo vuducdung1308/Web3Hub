@@ -200,12 +200,15 @@ def _style():
 
 
 def _pill(ax, y: float, text: str, color: str):
+    # ha="left" so the label extends RIGHTWARD from the axes' own right edge, into the
+    # dedicated margin PLOT_RIGHT frees up — not leftward over the most recent candles,
+    # which is exactly the price action a reader needs an unobstructed view of.
     ax.annotate(
         f" {text} ",
         xy=(1.0, y),
         xycoords=("axes fraction", "data"),
         va="center",
-        ha="right",
+        ha="left",
         fontsize=7,
         color="#0d1017",
         fontweight="bold",
@@ -264,10 +267,12 @@ def _render(candles: list[Candle], m: _ChartMeta, out_path: Path) -> Path:
         figratio=(16, 9), figscale=1.35, returnfig=True,
         panel_ratios=(4.5, 1),
     )
-    # mplfinance ignores subplots_adjust — compress every axis into the left ~72%
+    # mplfinance ignores subplots_adjust — compress every axis into the left ~64%
     # of the figure by hand so the right-side info panel has its own clear space
-    # and never sits on top of the candles.
-    PLOT_RIGHT = 0.72
+    # and never sits on top of the candles. The 0.64-0.745 gap this leaves is where
+    # the price-level pills now sit (see _pill: ha="left") instead of overlapping the
+    # most recent candles.
+    PLOT_RIGHT = 0.64
     for ax in fig.axes:
         p = ax.get_position()
         if p.x1 > PLOT_RIGHT:
