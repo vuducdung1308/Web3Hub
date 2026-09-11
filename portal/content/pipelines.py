@@ -217,9 +217,9 @@ def _recently_posted(symbol: str, state: dict[str, str], hours: int) -> bool:
     return datetime.now(timezone.utc) - posted_at < timedelta(hours=hours)
 
 
-def _post_to_square(key: str, label: str, post_text: str, chart_path, post, kind: str) -> str:
-    """Post to one Binance Square account. Never raises — returns a one-line result
-    the caller folds into its own status string."""
+def _post_to_square(key: str, label: str, post_text: str, chart_path, post, kind: str) -> tuple[bool, Optional[str], str]:
+    """Post to one Binance Square account. Never raises — returns
+    (ok, share_link_or_None, one_line_note) for the caller to fold in."""
     client = BinanceSquareClient(key)
     try:
         result = (
@@ -230,9 +230,9 @@ def _post_to_square(key: str, label: str, post_text: str, chart_path, post, kind
             post_id=result.id, share_link=result.share_link, title=post.title,
             source_url=f"signals-auto-{kind}-{label}", had_cover_image=chart_path is not None,
         )
-        return f"{label}: posted id={result.id} link={result.share_link}"
+        return True, result.share_link, f"{label}: posted id={result.id} link={result.share_link}"
     except BinanceSquareError as exc:
-        return f"{label}: post failed: {exc}"
+        return False, None, f"{label}: post failed: {exc}"
 
 
 def _finalize_and_post(cfg: ContentSettings, post, make_chart, kind: str, chosen: str, telegram) -> str:
@@ -256,16 +256,19 @@ def _finalize_and_post(cfg: ContentSettings, post, make_chart, kind: str, chosen
     except Exception as exc:
         log.warning("chart render failed (%s) — posting without one", exc)
 
-    notes = [_post_to_square(cfg.binance_square_api_key, "acc1", post_text, chart_path, post, kind)]
+    results = [_post_to_square(cfg.binance_square_api_key, "acc1", post_text, chart_path, post, kind)]
     if cfg.binance_square_api_key_2:
-        notes.append(_post_to_square(cfg.binance_square_api_key_2, "acc2", post_text, chart_path, post, kind))
-    summary = "; ".join(notes)
+        results.append(_post_to_square(cfg.binance_square_api_key_2, "acc2", post_text, chart_path, post, kind))
+    summary = "; ".join(note for _, _, note in results)
+    ok = [(link, note) for posted, link, note in results if posted]
 
-    if any("posted id=" in n for n in notes):
+    if ok:
         dedupe = _load_dedupe()
         dedupe[chosen] = datetime.now(timezone.utc).isoformat()
         _save_dedupe(dedupe)
-        _telegram_notify(telegram, f"📈 {kind}: {post.title}", post.body)
+        # Confirmation only — link(s), not the full post text (that's what's on Square).
+        links = "\n".join(link for link, _ in ok if link) or "posted (no link returned)"
+        _telegram_notify(telegram, f"📣 Square {kind}: {chosen}", links)
     else:
         _telegram_notify(telegram, f"⚠️ {kind} failed: {post.title}", summary)
 
