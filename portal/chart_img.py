@@ -29,6 +29,8 @@ C_ENTRY = (88, 166, 255)
 C_SL = (248, 81, 73)
 C_TP1 = (63, 185, 80)
 C_TP2 = (46, 160, 67)
+C_GOLD = (240, 185, 11)
+C_PURPLE = (167, 139, 250)
 
 W, H = 1180, 560
 L, R, T, B = 18, 168, 52, 58          # margins; right strip holds the price tags
@@ -71,6 +73,28 @@ class _Canvas:
             y0, y1 = y1, y0
         for y in range(y0, y1 + 1):
             self.px(x, y, c)
+
+    def line(self, x0: float, y0: float, x1: float, y1: float, c, dash: int = 0) -> None:
+        """Simple stepped line (no anti-aliasing — fine for a decorative overlay)."""
+        x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
+        dx, dy = x1 - x0, y1 - y0
+        steps = max(abs(dx), abs(dy), 1)
+        for i in range(steps + 1):
+            if dash and (i // dash) % 2:
+                continue
+            self.px(x0 + dx * i // steps, y0 + dy * i // steps, c)
+
+    def rect_alpha(self, x0: int, y0: int, x1: int, y1: int, c: Tuple[int, int, int], alpha: float) -> None:
+        """Alpha-blended fill — for shaded zones where a flat rect would hide the
+        candles underneath."""
+        x0, x1 = sorted((max(0, x0), min(self.w, x1)))
+        y0, y1 = sorted((max(0, y0), min(self.h, y1)))
+        for y in range(y0, y1):
+            row = (y * self.w + x0) * 3
+            for x in range(x1 - x0):
+                i = row + x * 3
+                for k in range(3):
+                    self.buf[i + k] = int(self.buf[i + k] * (1 - alpha) + c[k] * alpha)
 
     def text(self, s: str, x: int, y: int, c, scale: int = FS) -> int:
         for ch in s.upper():
@@ -165,6 +189,97 @@ def _fmt(v: Optional[float]) -> str:
     return f"{v:.6f}"
 
 
+def _draw_overlays(cv: "_Canvas", full: Sequence[Sequence], n: int, y_of, L: int, PLOT_W: int, slot: float) -> None:
+    """Trendlines, S/R zones, RSI divergence markers, liquidity pools, volume profile
+    — the same chartlab.py heuristics the web dashboard's interactive chart uses,
+    computed over the SAME candles already being plotted (no re-fetch). `full` is the
+    complete candle history passed to render_signal_chart (not just the visible tail),
+    so pivots/trendlines can reference points before the visible window; those get
+    clipped to the left edge rather than drawn off-canvas."""
+    from .chartlab import compute_overlays
+
+    chart_candles = [
+        {"t": r[0] // 1000, "o": float(r[1]), "h": float(r[2]), "l": float(r[3]), "c": float(r[4]),
+         "v": float(r[5]) if len(r) > 5 else 0.0}
+        for r in full
+    ]
+    overlays = compute_overlays(chart_candles)
+    offset = len(full) - n  # tail candle i == full candle (offset + i)
+    time_pos = {row["t"]: i for i, row in enumerate(chart_candles)}
+
+    def x_of(t: int) -> Optional[float]:
+        idx = time_pos.get(t)
+        if idx is None:
+            return None
+        xi = max(0.0, min(n - 1.0, idx - offset))
+        return L + xi * slot + slot / 2
+
+    def in_view(t: int) -> bool:
+        """True if t's candle is within the visible tail — used to skip a divergence
+        marker whose pivot(s) would otherwise collapse to the clipped left edge and
+        land on top of the S/R label there."""
+        idx = time_pos.get(t)
+        return idx is not None and 0 <= idx - offset <= n - 1
+
+    # support / resistance zones (top 2 by touches — this canvas's chunky bitmap font
+    # needs more room per label than the matplotlib chart, so fewer zones stay legible)
+    for z in overlays.get("sr_zones", [])[:2]:
+        color = DOWN if z["kind"] == "resistance" else UP
+        y0, y1 = y_of(z["high"]), y_of(z["low"])
+        cv.rect_alpha(L, min(y0, y1), L + PLOT_W, max(y0, y1), color, 0.10)
+        cv.text(f"{'R' if z['kind'] == 'resistance' else 'S'}{z['touches']}", L + 3, (y0 + y1) // 2 - 5, color, 2)
+
+    # trendlines: diagonal, dashed once broken
+    for tl in overlays.get("trendlines", []):
+        p1, p2 = tl["points"]
+        x1, x2 = x_of(p1["t"]), x_of(p2["t"])
+        if x1 is None or x2 is None:
+            continue
+        color = UP if tl["kind"] == "up" else DOWN
+        cv.line(x1, y_of(p1["price"]), x2, y_of(p2["price"]), color, dash=4 if tl["broken"] else 0)
+
+    # RSI divergence: connect the two pivots, mark the later one (most recent 2 only,
+    # and only if the later pivot actually falls within the visible tail — otherwise
+    # both ends clip to the same left-edge pixel as a degenerate stub)
+    for dv in overlays.get("divergences", [])[-2:]:
+        p1, p2 = dv["price"][0], dv["price"][1]
+        if not in_view(p2["t"]):
+            continue
+        x1, x2 = x_of(p1["t"]), x_of(p2["t"])
+        if x1 is None or x2 is None:
+            continue
+        color = DOWN if dv["kind"] == "bearish" else UP
+        y1, y2 = y_of(p1["v"]), y_of(p2["v"])
+        cv.line(x1, y1, x2, y2, color, dash=3)
+        cv.rect(int(x2) - 3, y2 - 3, int(x2) + 3, y2 + 3, color)
+        cv.text(dv["kind"][:4], int(x2) + 5, y2 - 5, color, 2)
+
+    # liquidity pools (top 2): thin dotted gold lines
+    for pool in overlays.get("liquidity", {}).get("pools", [])[:2]:
+        yy = y_of(pool["price"])
+        cv.hline(L, L + PLOT_W, yy, C_GOLD, dash=5)
+        cv.text(f"LIQ{pool['count']}", L + 3, yy - 16, C_GOLD, 2)
+
+    # volume profile: alpha-blended horizontal bars hugging the right edge of the plot
+    vp = overlays.get("volume_profile") or {}
+    bins = vp.get("bins") or []
+    if len(bins) >= 2:
+        max_vol = vp.get("max_bin_volume") or max(b["volume"] for b in bins) or 1.0
+        step_price = bins[1]["price"] - bins[0]["price"]
+        vp_max_w = int(PLOT_W * 0.14)
+        for b in bins:
+            w = int((b["volume"] / max_vol) * vp_max_w)
+            if w <= 0:
+                continue
+            yc = y_of(b["price"])
+            half_h = max(1, int(abs(y_of(b["price"] + step_price / 2) - y_of(b["price"] - step_price / 2)) / 2))
+            cv.rect_alpha(L + PLOT_W - w, yc - half_h, L + PLOT_W, yc + half_h, C_PURPLE, 0.18)
+        if vp.get("poc"):
+            yy = y_of(vp["poc"])
+            cv.hline(L, L + PLOT_W, yy, C_PURPLE, dash=0)
+            cv.text("POC", L + PLOT_W - 30, yy - 16, C_PURPLE, 2)
+
+
 # candles: [[open_time_ms, o, h, l, c, v, ...], ...] oldest-first (market.klines_raw)
 def render_signal_chart(
     symbol: str,
@@ -179,7 +294,8 @@ def render_signal_chart(
     bars: int = 72,
 ) -> Optional[bytes]:
     try:
-        rows = [r for r in candles if r and len(r) >= 5][-max(24, bars):]
+        full = [r for r in candles if r and len(r) >= 5]
+        rows = full[-max(24, bars):]
         if len(rows) < 24:
             return None
         o = [float(r[1]) for r in rows]
@@ -227,6 +343,13 @@ def render_signal_chart(
             vh = int(vol[i] / vmax * VOL_H)
             c = (24, 58, 33) if cl[i] >= o[i] else (63, 27, 27)
             cv.rect(x, vfloor - vh, x + bw, vfloor, c)
+
+        # trendlines / S-R / divergence / liquidity / volume profile — drawn before the
+        # candles so zones/bars sit as background context, not tinted over the wicks.
+        try:
+            _draw_overlays(cv, full, n, y_of, L, PLOT_W, slot)
+        except Exception:
+            log.exception("chart overlay render failed")  # decorative — never break the chart
 
         # candles
         for i in range(n):

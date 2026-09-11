@@ -225,14 +225,20 @@ def _volume_profile(candles: List[dict], bins: int = 26) -> dict:
 
 
 # --------------------------------------------------------------------- assemble
-def analyze_chart(symbol: str, interval: str, limit: int) -> Dict[str, Any]:
-    raw = klines_raw(symbol.upper(), interval, limit)
-    candles = [
-        {"t": r[0] // 1000, "o": r[1], "h": r[2], "l": r[3], "c": r[4], "v": r[5]}
-        for r in raw
-    ]
+def compute_overlays(candles: List[dict]) -> Dict[str, Any]:
+    """Pure computation over already-fetched candles — no network. `candles`:
+    [{"t","o","h","l","c","v"}, ...] oldest-first, "t" in unix SECONDS.
+
+    Callers that already hold a candle list (chart_generator.py, chart_img.py — the
+    static PNG renderers for Square/Telegram) call this directly instead of
+    analyze_chart() below, which re-fetches from Binance and is really just this
+    function plus that fetch, kept for the web dashboard's /api/chart endpoint."""
     if len(candles) < 30:
-        return {"symbol": symbol.upper(), "interval": interval, "candles": candles}
+        return {
+            "ema": {"fast": [], "slow": []}, "rsi": [], "sr_zones": [], "trendlines": [],
+            "divergences": [], "liquidity": {"swings": [], "pools": []},
+            "volume_profile": {}, "atr": 0.0,
+        }
 
     highs = [c["h"] for c in candles]
     lows = [c["l"] for c in candles]
@@ -251,9 +257,6 @@ def analyze_chart(symbol: str, interval: str, limit: int) -> Dict[str, Any]:
     piv_hi = _pivots(highs, 3, 3, "high")
 
     return {
-        "symbol": symbol.upper(),
-        "interval": interval,
-        "candles": candles,
         "ema": {"fast": _line(ema_fast, 50), "slow": _line(ema_slow, 200)},
         "rsi": [
             {"t": candles[i]["t"], "value": round(v, 2)}
@@ -271,3 +274,14 @@ def analyze_chart(symbol: str, interval: str, limit: int) -> Dict[str, Any]:
         "volume_profile": _volume_profile(candles),
         "atr": round(atr, 8),
     }
+
+
+def analyze_chart(symbol: str, interval: str, limit: int) -> Dict[str, Any]:
+    raw = klines_raw(symbol.upper(), interval, limit)
+    candles = [
+        {"t": r[0] // 1000, "o": r[1], "h": r[2], "l": r[3], "c": r[4], "v": r[5]}
+        for r in raw
+    ]
+    if len(candles) < 30:
+        return {"symbol": symbol.upper(), "interval": interval, "candles": candles}
+    return {"symbol": symbol.upper(), "interval": interval, "candles": candles, **compute_overlays(candles)}

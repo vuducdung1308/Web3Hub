@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 import matplotlib
 
@@ -29,14 +30,125 @@ import pandas as pd
 from matplotlib.patches import FancyBboxPatch
 
 from . import _bot_path  # noqa: F401  (side effect: BOT_ROOT on sys.path)
+from ..chartlab import compute_overlays
 from src.indicators import ema
 from src.price_data import Candle
 from src.signal_engine import EMA_FAST_TREND, EMA_SLOW_TREND, EMA_ULTRAFAST_TREND, MarketSnapshot, TradeSignal
 
 CANDLES_ON_CHART = 96
 GREEN, RED, GOLD, BLUE = "#2ebd85", "#f6465d", "#f0b90b", "#4a90e2"
+PURPLE = "#a78bfa"
 BG = "#0d1017"
 PANEL_BG = "#161b24"
+
+
+def _candles_to_dicts(candles: list[Candle]) -> list[dict]:
+    return [
+        {"t": c.open_time // 1000, "o": c.open, "h": c.high, "l": c.low, "c": c.close, "v": c.volume}
+        for c in candles
+    ]
+
+
+def _draw_overlays(price_ax, candles: list[Candle], n_tail: int, decimals: int) -> None:
+    """Trendlines, S/R zones, RSI divergence markers, liquidity pools, volume profile
+    — same chartlab.py heuristics the web dashboard's interactive chart uses, computed
+    over the SAME candles already being plotted (no re-fetch). x-axis is plain integer
+    candle-index (0..n_tail-1) — verified empirically against mplfinance's own layout,
+    it does not use real calendar-time spacing."""
+    overlays = compute_overlays(_candles_to_dicts(candles))
+    offset = len(candles) - n_tail  # tail[i] == candles[offset + i]
+    time_pos = {c.open_time // 1000: i for i, c in enumerate(candles)}
+
+    def x_of(t: int) -> Optional[float]:
+        idx = time_pos.get(t)
+        if idx is None:
+            return None
+        return max(0.0, min(n_tail - 1.0, idx - offset))
+
+    def in_view(t: int) -> bool:
+        """True if t's candle is within the visible tail — a divergence whose later
+        pivot is older than that would otherwise clip both ends to the same edge."""
+        idx = time_pos.get(t)
+        return idx is not None and 0 <= idx - offset <= n_tail - 1
+
+    xlim = price_ax.get_xlim()
+
+    # --- support / resistance zones: full-width shaded bands (top 3 by touches —
+    # chartlab returns up to 5, more than that just stacks unreadable labels) ---
+    for z in overlays.get("sr_zones", [])[:3]:
+        color = RED if z["kind"] == "resistance" else GREEN
+        price_ax.axhspan(z["low"], z["high"], facecolor=color, alpha=0.08, zorder=0)
+        price_ax.annotate(
+            f"{'R' if z['kind'] == 'resistance' else 'S'}·{z['touches']}",
+            xy=(0.0, z["mid"]), xycoords=("axes fraction", "data"),
+            va="center", ha="left", fontsize=6, color=color, fontweight="bold",
+            alpha=0.85, zorder=4, annotation_clip=False,
+            xytext=(2, 5), textcoords="offset points",
+        )
+
+    # --- trendlines: diagonal, dotted once broken ---
+    for tl in overlays.get("trendlines", []):
+        p1, p2 = tl["points"]
+        x1, x2 = x_of(p1["t"]), x_of(p2["t"])
+        if x1 is None or x2 is None or x1 == x2:
+            continue
+        color = GREEN if tl["kind"] == "up" else RED
+        price_ax.plot(
+            [x1, x2], [p1["price"], p2["price"]], color=color, linewidth=1.1,
+            linestyle=":" if tl["broken"] else "--", alpha=0.8, zorder=3,
+        )
+
+    # --- RSI divergence: connect the two price pivots, mark the later one (most
+    # recent 2 only — chartlab returns up to 4) ---
+    for dv in overlays.get("divergences", [])[-2:]:
+        p1, p2 = dv["price"][0], dv["price"][1]
+        if not in_view(p2["t"]):
+            continue
+        x1, x2 = x_of(p1["t"]), x_of(p2["t"])
+        if x1 is None or x2 is None:
+            continue
+        color = RED if dv["kind"] == "bearish" else GREEN
+        y1, y2 = p1["v"], p2["v"]
+        price_ax.plot([x1, x2], [y1, y2], color=color, linewidth=1.0, linestyle="-.", alpha=0.75, zorder=3)
+        price_ax.scatter([x2], [y2], s=22, color=color, marker="v" if dv["kind"] == "bearish" else "^",
+                          zorder=5, edgecolors=BG, linewidths=0.5)
+        price_ax.annotate(
+            f"{dv['kind']} div", xy=(x2, y2), xytext=(2, 6 if dv["kind"] == "bearish" else -10),
+            textcoords="offset points", fontsize=6, color=color, fontweight="bold", zorder=5,
+        )
+
+    # --- liquidity pools: thin gold dotted lines (top 2 — more just clutters the
+    # same left edge the S/R labels already use) ---
+    for pool in overlays.get("liquidity", {}).get("pools", [])[:2]:
+        price_ax.axhline(pool["price"], color=GOLD, linewidth=0.8, linestyle=(0, (1, 2)), alpha=0.55, zorder=2)
+        price_ax.annotate(
+            f"liq·{pool['count']}", xy=(0.0, pool["price"]), xycoords=("axes fraction", "data"),
+            va="center", ha="left", fontsize=6, color=GOLD, alpha=0.8, zorder=4,
+            xytext=(2, -8), textcoords="offset points", annotation_clip=False,
+        )
+
+    # --- volume profile: horizontal bars hugging the right edge ---
+    vp = overlays.get("volume_profile") or {}
+    bins = vp.get("bins") or []
+    if len(bins) >= 2:
+        max_vol = vp.get("max_bin_volume") or max(b["volume"] for b in bins) or 1.0
+        step = bins[1]["price"] - bins[0]["price"]
+        vp_max_width = (xlim[1] - xlim[0]) * 0.16
+        for b in bins:
+            w = (b["volume"] / max_vol) * vp_max_width
+            if w <= 0:
+                continue
+            price_ax.barh(
+                b["price"], width=w, left=xlim[1] - w, height=step * 0.9,
+                color=BLUE, alpha=0.16, zorder=0, edgecolor="none",
+            )
+        if vp.get("poc"):
+            price_ax.axhline(vp["poc"], color=BLUE, linewidth=0.9, linestyle="-", alpha=0.5, zorder=2)
+            price_ax.annotate(
+                "POC", xy=(1.0, vp["poc"]), xycoords=("axes fraction", "data"),
+                va="center", ha="right", fontsize=6, color=BLUE, fontweight="bold",
+                alpha=0.9, zorder=4, xytext=(-2, 8), textcoords="offset points", annotation_clip=False,
+            )
 
 
 def _decimals_for(value: float) -> int:
@@ -161,6 +273,12 @@ def _render(candles: list[Candle], m: _ChartMeta, out_path: Path) -> Path:
         if p.x1 > PLOT_RIGHT:
             ax.set_position([p.x0, max(p.y0, 0.12), PLOT_RIGHT - p.x0, min(p.height, 0.74)])
     price_ax = axes[0]
+
+    # --- trendlines / S-R / divergence / liquidity / volume profile (chartlab.py) ---
+    try:
+        _draw_overlays(price_ax, candles, n, m.decimals)
+    except Exception:
+        pass  # decorative — never let an overlay glitch break the post
 
     # --- shaded risk / reward zones on the right ~45% of the plot ---
     x0, x1 = price_ax.get_xlim()
