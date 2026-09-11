@@ -1,0 +1,316 @@
+"""The three auto-content pipelines, adapted from Binansquare's main_news.py /
+main_hot_movers.py / main_signals_auto.py into plain functions the portal's own
+poller can call on a timer (see portal/poller.py's _news_loop / _hot_movers_loop /
+_signals_auto_loop). Logic is unchanged from the originals; only wiring differs:
+
+  - settings come from ContentSettings (this package) instead of Binansquare's own
+    Settings, plus PortalSettings for Telegram (BOT_ROOT already on sys.path via
+    ._bot_path, so `from src...` below resolves the same bot code the rest of the
+    portal already uses for signals).
+  - image/dedupe/state files live under data/content/ instead of Binansquare's data/.
+  - each run_*() returns a one-line status string instead of printing to a console
+    that nothing is watching.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from uuid import uuid4
+
+from . import _bot_path  # noqa: F401  (side effect: BOT_ROOT on sys.path)
+from .ai_rewriter import rewrite_news_item
+from .binance_square_client import BinanceSquareClient, BinanceSquareError
+from .chart_generator import generate_market_chart, generate_signal_chart
+from .coin_tags import extract_cashtags
+from .cost_tracker import record_image_cost
+from .hot_movers import fetch_hot_movers
+from .hot_movers_writer import generate_hot_movers_post
+from .image_generator import (
+    generate_cover_image,
+    generate_cover_image_gemini,
+    generate_cover_image_pollinations,
+)
+from .news_fetcher import fetch_hot_news
+from .settings import ContentSettings
+from .signal_writer import generate_market_read_post, generate_signal_post
+from .square_extension_bridge import post_with_coin_card_via_extension
+from .state import load_posted_urls, mark_posted, record_published_post, DATA_DIR
+from .watermark import add_watermark
+from src.price_data import fetch_klines
+from src.signal_engine import compute_entry_signal, market_snapshot
+
+log = logging.getLogger("portal.content")
+
+IMAGES_DIR = DATA_DIR / "images"
+DEDUPE_FILE = DATA_DIR / "signals_auto_posted.json"
+
+
+def _telegram_notify(telegram, title: str, body: str) -> None:
+    if telegram is None or not telegram.enabled:
+        return
+    try:
+        telegram.send(f"{title}\n\n{body}")
+    except Exception:
+        log.exception("content pipeline telegram notify failed")
+
+
+def _make_cover_image(cfg: ContentSettings, prompt: str) -> Path | None:
+    if not (cfg.generate_images and prompt):
+        return None
+    out_path = IMAGES_DIR / f"{uuid4().hex}.png"
+    try:
+        if cfg.image_provider == "pollinations":
+            path = generate_cover_image_pollinations(
+                prompt=prompt, out_path=out_path,
+                width=cfg.pollinations_image_width, height=cfg.pollinations_image_height,
+            )
+            model_used = "pollinations"
+        elif cfg.image_provider == "gemini":
+            path = generate_cover_image_gemini(
+                prompt=prompt, api_key=cfg.gemini_api_key, model=cfg.gemini_image_model,
+                out_path=out_path, aspect_ratio=cfg.gemini_image_aspect_ratio,
+            )
+            model_used = cfg.gemini_image_model
+        else:
+            from openai import OpenAI
+            path = generate_cover_image(
+                prompt=prompt, client=OpenAI(api_key=cfg.openai_api_key),
+                model=cfg.openai_image_model, out_path=out_path, size=cfg.openai_image_size,
+            )
+            model_used = cfg.openai_image_model
+        if cfg.watermark_text:
+            add_watermark(path, cfg.watermark_text)
+        record_image_cost(cfg.image_provider, model_used)
+        return path
+    except Exception as exc:
+        log.warning("cover image generation failed (%s) — posting without one", exc)
+        return None
+
+
+def _publish(cfg: ContentSettings, post_text: str, *, image_paths: list[str] | None, coin_symbol: str | None) -> tuple[bool, str]:
+    """Prefer the Chrome-extension path (real price/sparkline card) when enabled;
+    fall back to the OpenAPI (no card) on any failure/timeout. Returns (posted, note)."""
+    if cfg.square_extension_enabled:
+        try:
+            post_with_coin_card_via_extension(post_text, coin_symbol=coin_symbol)
+            return True, f"posted via Chrome extension (card {coin_symbol})"
+        except Exception as exc:
+            log.warning("extension post failed (%s) — falling back to API", exc)
+
+    client = BinanceSquareClient(cfg.binance_square_api_key)
+    try:
+        if image_paths:
+            result = client.post_images(text=post_text, image_paths=image_paths)
+        else:
+            result = client.post_text(text=post_text)
+        return True, f"posted via API id={result.id} link={result.share_link}"
+    except BinanceSquareError as exc:
+        return False, f"post failed: {exc}"
+
+
+# --------------------------------------------------------------------- news
+def run_news(cfg: ContentSettings, telegram=None) -> str:
+    if not cfg.binance_square_api_key and not cfg.dry_run:
+        return "skipped: BINANCE_SQUARE_OPENAPI_KEY not set"
+    api_key = cfg.gemini_api_key if cfg.news_text_provider == "gemini" else cfg.openai_api_key
+    if not api_key:
+        return f"skipped: no API key for news_text_provider={cfg.news_text_provider}"
+
+    posted_urls = load_posted_urls()
+    items = [i for i in fetch_hot_news(cryptopanic_api_key=cfg.cryptopanic_api_key, limit=20) if i.url not in posted_urls]
+    if not items:
+        return "no fresh news items"
+
+    results = []
+    for item in items[: cfg.news_posts_per_run]:
+        rewritten = rewrite_news_item(
+            item, provider=cfg.news_text_provider, api_key=api_key,
+            model=cfg.news_text_model, language=cfg.content_language,
+        )
+        post_text = f"{rewritten.title}\n\n{rewritten.body}"
+
+        if cfg.dry_run:
+            results.append(f"[DRY RUN] {rewritten.title}")
+            continue
+
+        cover = _make_cover_image(cfg, rewritten.image_prompt)
+        first_coin = (extract_cashtags(post_text, limit=1) or [None])[0]
+        first_coin = first_coin.lstrip("$") if first_coin else None
+        posted, note = _publish(
+            cfg, post_text, image_paths=[str(cover)] if cover else None, coin_symbol=first_coin
+        )
+        if posted:
+            mark_posted(item.url)
+            record_published_post(
+                post_id=None, share_link=None, title=rewritten.title,
+                source_url=item.url, had_cover_image=cover is not None,
+            )
+            _telegram_notify(telegram, f"📰 New post: {rewritten.title}", rewritten.body)
+        else:
+            _telegram_notify(telegram, f"⚠️ News post failed: {rewritten.title}", note)
+        results.append(f"{rewritten.title} -> {note}")
+    return "; ".join(results)
+
+
+# --------------------------------------------------------------- hot movers
+def run_hot_movers(cfg: ContentSettings, telegram=None) -> str:
+    if not cfg.binance_square_api_key and not cfg.dry_run:
+        return "skipped: BINANCE_SQUARE_OPENAPI_KEY not set"
+    api_key = cfg.gemini_api_key if cfg.hot_movers_text_provider == "gemini" else cfg.openai_api_key
+    if not api_key:
+        return f"skipped: no API key for hot_movers_text_provider={cfg.hot_movers_text_provider}"
+
+    movers = fetch_hot_movers(top_n=cfg.hot_movers_top_n, min_volume_usd=cfg.hot_movers_min_volume_usd)
+    if not movers["gainers"]:
+        return "not enough volume data"
+
+    post = generate_hot_movers_post(
+        movers, provider=cfg.hot_movers_text_provider, api_key=api_key,
+        model=cfg.hot_movers_text_model, language=cfg.content_language,
+    )
+    post_text = f"{post.title}\n\n{post.body}"
+
+    if cfg.dry_run:
+        return f"[DRY RUN] {post.title}"
+
+    cover = _make_cover_image(cfg, post.image_prompt)
+    first_coin = movers["gainers"][0].base
+    posted, note = _publish(cfg, post_text, image_paths=[str(cover)] if cover else None, coin_symbol=first_coin)
+    if posted:
+        record_published_post(
+            post_id=None, share_link=None, title=post.title,
+            source_url="binance-24hr-ticker", had_cover_image=cover is not None,
+        )
+        _telegram_notify(telegram, f"📈 New post: {post.title}", post.body)
+    else:
+        _telegram_notify(telegram, f"⚠️ Hot-movers post failed: {post.title}", note)
+    return f"{post.title} -> {note}"
+
+
+# ------------------------------------------------------------- signals-auto
+def _load_dedupe() -> dict[str, str]:
+    import json
+    if not DEDUPE_FILE.exists():
+        return {}
+    try:
+        return json.loads(DEDUPE_FILE.read_text())
+    except (ValueError, OSError):
+        return {}
+
+
+def _save_dedupe(state: dict[str, str]) -> None:
+    import json
+    DEDUPE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    DEDUPE_FILE.write_text(json.dumps(state, indent=2))
+
+
+def _recently_posted(symbol: str, state: dict[str, str], hours: int) -> bool:
+    from datetime import datetime, timedelta, timezone
+    ts = state.get(symbol)
+    if not ts:
+        return False
+    try:
+        posted_at = datetime.fromisoformat(ts)
+    except ValueError:
+        return False
+    return datetime.now(timezone.utc) - posted_at < timedelta(hours=hours)
+
+
+def run_signals_auto(cfg: ContentSettings, telegram=None) -> str:
+    from datetime import datetime, timezone
+
+    if not cfg.binance_square_api_key and not cfg.dry_run:
+        return "skipped: BINANCE_SQUARE_OPENAPI_KEY not set"
+    api_key = cfg.gemini_api_key if cfg.signal_text_provider == "gemini" else cfg.openai_api_key
+    if not api_key:
+        return f"skipped: no API key for signal_text_provider={cfg.signal_text_provider}"
+
+    tf = cfg.signal_timeframe
+    dedupe = _load_dedupe()
+    lang, provider, model = cfg.content_language, cfg.signal_text_provider, cfg.signal_text_model
+
+    movers = fetch_hot_movers(top_n=cfg.signals_auto_top_n, min_volume_usd=cfg.signals_auto_min_volume_usd)
+    mover_syms = [m.symbol for m in movers["gainers"] + movers["losers"]]
+    major_syms = [f"{b}USDT" for b in cfg.signals_auto_majors]
+    scan: list[str] = []
+    for s in mover_syms + major_syms:
+        if s not in scan:
+            scan.append(s)
+
+    candle_cache: dict[str, list] = {}
+    best = None  # (confidence, symbol, signal)
+    for symbol in scan:
+        if _recently_posted(symbol, dedupe, cfg.signals_auto_dedupe_hours):
+            continue
+        try:
+            candles = fetch_klines(symbol, interval=tf, limit=300)
+        except Exception as exc:
+            log.info("signals-auto: %s klines failed (%s)", symbol, exc)
+            continue
+        candle_cache[symbol] = candles
+        signal = compute_entry_signal(symbol, tf, candles)
+        if signal is None:
+            continue
+        if best is None or signal.confidence > best[0]:
+            best = (signal.confidence, symbol, signal)
+
+    if best is not None:
+        _, symbol, signal = best
+        candles = candle_cache[symbol]
+        post = generate_signal_post(signal, provider=provider, api_key=api_key, model=model, language=lang)
+        make_chart = lambda p: generate_signal_chart(signal, candles, p)  # noqa: E731
+        kind, chosen = "signal", symbol
+    else:
+        mr_best = None  # (score, symbol, snap, candles)
+        for symbol in major_syms:
+            if _recently_posted(symbol, dedupe, cfg.signals_auto_dedupe_hours):
+                continue
+            candles = candle_cache.get(symbol)
+            if candles is None:
+                try:
+                    candles = fetch_klines(symbol, interval=tf, limit=300)
+                except Exception as exc:
+                    log.info("signals-auto: %s klines failed (%s)", symbol, exc)
+                    continue
+            snap = market_snapshot(symbol, tf, candles)
+            if snap is None:
+                continue
+            score = -abs(snap.adx - 30)
+            if mr_best is None or score > mr_best[0]:
+                mr_best = (score, symbol, snap, candles)
+        if mr_best is None:
+            return "no entry signal and every major posted recently — nothing to do"
+        _, symbol, snap, candles = mr_best
+        post = generate_market_read_post(snap, provider=provider, api_key=api_key, model=model, language=lang)
+        make_chart = lambda p: generate_market_chart(snap, candles, p)  # noqa: E731
+        kind, chosen = "market-read", symbol
+
+    post_text = f"{post.title}\n\n{post.body}"
+
+    if cfg.dry_run:
+        return f"[DRY RUN] ({kind}) {post.title}"
+
+    chart_path = None
+    try:
+        chart_path = make_chart(IMAGES_DIR / f"{uuid4().hex}.png")
+    except Exception as exc:
+        log.warning("signal chart render failed (%s) — posting without one", exc)
+
+    client = BinanceSquareClient(cfg.binance_square_api_key)
+    try:
+        result = (
+            client.post_images(text=post_text, image_paths=[str(chart_path)])
+            if chart_path else client.post_text(text=post_text)
+        )
+        dedupe[chosen] = datetime.now(timezone.utc).isoformat()
+        _save_dedupe(dedupe)
+        record_published_post(
+            post_id=result.id, share_link=result.share_link, title=post.title,
+            source_url=f"signals-auto-{kind}", had_cover_image=chart_path is not None,
+        )
+        _telegram_notify(telegram, f"📈 Auto {kind}: {post.title}", post.body)
+        return f"{kind} {chosen} -> posted id={result.id} link={result.share_link}"
+    except BinanceSquareError as exc:
+        _telegram_notify(telegram, f"⚠️ Auto {kind} failed: {post.title}", str(exc))
+        return f"{kind} {chosen} -> post failed: {exc}"

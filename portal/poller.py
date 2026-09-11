@@ -145,11 +145,12 @@ def evaluate_alerts(snap: Dict[str, Any], cfg: Dict[str, float]) -> List[dict]:
 
 
 class Poller:
-    def __init__(self, settings: PortalSettings, store: Store, hub: Hub, trading=None) -> None:
+    def __init__(self, settings: PortalSettings, store: Store, hub: Hub, trading=None, content=None) -> None:
         self.s = settings
         self.store = store
         self.hub = hub
         self.trading = trading  # TradingService | None — enables auto-execute on signals
+        self.content = content  # ContentSettings | None — enables the Square auto-post pipelines
         self._tasks: List[asyncio.Task] = []
         self._last_snapshot_at: Dict[str, float] = {}
         self._auto_pending: Dict[str, dict] = {}  # symbol -> scheduled auto order
@@ -165,6 +166,13 @@ class Poller:
         ]
         if self.trading is not None:
             self._tasks.append(asyncio.create_task(self._auto_loop(), name="portal-auto-loop"))
+        if self.content is not None and self.content.enabled:
+            if self.content.news_enabled:
+                self._tasks.append(asyncio.create_task(self._news_loop(), name="portal-content-news-loop"))
+            if self.content.hot_movers_enabled:
+                self._tasks.append(asyncio.create_task(self._hot_movers_loop(), name="portal-content-hotmovers-loop"))
+            if self.content.signals_auto_enabled:
+                self._tasks.append(asyncio.create_task(self._signals_auto_loop(), name="portal-content-signalsauto-loop"))
 
     async def stop(self) -> None:
         for t in self._tasks:
@@ -388,6 +396,50 @@ class Poller:
              "seconds_left": max(0, round(p["fire_at"] - now))}
             for s, p in self._auto_pending.items()
         ]
+
+    # ---------- auto-content pipelines (news / hot-movers / signals-auto -> Square) ----------
+    # Each pipeline is synchronous (network + LLM calls) and lives in portal/content/ — run
+    # off the event loop via to_thread. Import is lazy so the core portal (trading/signals)
+    # never needs matplotlib/mplfinance/openai/etc. installed just because they exist.
+
+    async def _news_loop(self) -> None:
+        from .content.pipelines import run_news
+        await asyncio.sleep(20)  # let price/signal loops settle first
+        while True:
+            try:
+                note = await asyncio.to_thread(run_news, self.content, self.telegram)
+                log.info("content/news: %s", note)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("content/news pipeline error")
+            await asyncio.sleep(max(60, self.content.news_interval_hours * 3600))
+
+    async def _hot_movers_loop(self) -> None:
+        from .content.pipelines import run_hot_movers
+        await asyncio.sleep(40)
+        while True:
+            try:
+                note = await asyncio.to_thread(run_hot_movers, self.content, self.telegram)
+                log.info("content/hot_movers: %s", note)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("content/hot_movers pipeline error")
+            await asyncio.sleep(max(60, self.content.hot_movers_interval_hours * 3600))
+
+    async def _signals_auto_loop(self) -> None:
+        from .content.pipelines import run_signals_auto
+        await asyncio.sleep(60)
+        while True:
+            try:
+                note = await asyncio.to_thread(run_signals_auto, self.content, self.telegram)
+                log.info("content/signals_auto: %s", note)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("content/signals_auto pipeline error")
+            await asyncio.sleep(max(60, self.content.signals_auto_interval_minutes * 60))
 
     async def _ingest_bot_signals(self) -> None:
         """Pick up entries/exits the bot itself wrote to output/signals/*.txt after the

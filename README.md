@@ -358,6 +358,12 @@ down, so you can still iterate. Edit `.env` then reload to pick up changes.
   allow-listing spot order/query tools). Fills update `live_position`; a close writes a
   `live_trade` row and rolls realised P/L into the day counter. Every agent call is
   recorded in `agent_call`. Full walkthrough: [docs/trading.md](docs/trading.md).
+- **Auto-content -> Binance Square** (`portal/content/`). Off by default
+  (`CONTENT_ENABLED=0`). Three more `asyncio` loops post news rewrites, a "Top Movers"
+  recap, and an auto technical-analysis signal (using the same `signal_engine` as the
+  rest of the portal) to Binance Square on their own timers — consolidated here from the
+  standalone Binansquare scheduler scripts so everything the portal posts publicly lives
+  in one repo/process/`.env`. Full walkthrough: [docs/content.md](docs/content.md).
 
 ---
 
@@ -391,6 +397,7 @@ All optional. Set via `.env` in the project root or as environment variables (en
 | `TRADE_EXECUTOR` | `anthropic-api` | `claude-cli` = shell out to the `claude` CLI, reusing an MCP server you authed in Claude Code (no API key / token). `anthropic-api` = call the Anthropic API directly. |
 | `BINANCE_MCP_SERVER_NAME` / `CLAUDE_CLI_BIN` / `CLAUDE_CLI_CWD` | `binance-mcp-server` / auto / *(portal dir)* | `claude-cli` executor: the registered MCP server name, the `claude` binary path (set an absolute path for LaunchAgents), and an optional working dir. |
 | `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` | *(none)* / `claude-sonnet-5` | `anthropic-api` executor only. |
+| `CONTENT_ENABLED` / `CONTENT_DRY_RUN` | `false` / `true` | Master switch + safety switch for the auto-content pipelines (news / hot movers / signals-auto → Binance Square). Full reference: [docs/content.md](docs/content.md). |
 | `BINANCE_AGENT_MCP_URL` / `BINANCE_AGENT_OAUTH_TOKEN` | `…/mcp/agentic` / *(none)* | `anthropic-api` executor: the MCP connector + a sub-account OAuth token (see [docs/trading.md](docs/trading.md)). |
 | `PYTHON` | `python3` | Interpreter `run.sh` uses to create `.venv`. |
 
@@ -491,9 +498,11 @@ backtest — never the live engine or the portal's own paper positions.
 │   ├── notify.py       # Telegram push for detected signals (text + chart photo)
 │   ├── chart_img.py    # pure-Python candlestick PNG (entry/SL/TP) for the push
 │   ├── trading.py      # guardrails + dry-run + live executor (Claude + MCP) + P/L
-│   └── settings.py     # env-driven PortalSettings
+│   ├── settings.py     # env-driven PortalSettings
+│   └── content/        # news / hot-movers / signals-auto -> Binance Square (see docs/content.md)
 ├── docs/
 │   ├── trading.md      # how to enable + authorize live trading
+│   ├── content.md       # auto-content pipelines -> Binance Square
 │   ├── review.md       # detailed feature review (English)
 │   └── review.vi.md    # detailed feature review (Vietnamese)
 ├── static/
@@ -506,7 +515,8 @@ backtest — never the live engine or the portal's own paper positions.
 │   ├── .env            # SIGNAL_COINS + SIGNAL_TIMEFRAME only (no secrets)
 │   ├── data/           # empty — a real checkout has open_positions.json here
 │   └── output/signals/ # empty — a real checkout has the bot's *.txt drafts here
-├── data/               # portal.db is created here at runtime
+├── chrome_extension/   # optional: Chrome-extension posting path for content/ (see docs/content.md)
+├── data/               # portal.db is created here at runtime; content/ under it for the content/ pipelines
 ├── requirements.txt
 ├── run.sh              # venv + install + free-the-port + launch
 ├── .env.example

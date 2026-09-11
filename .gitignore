@@ -3,6 +3,9 @@ __pycache__/
 *.pyc
 data/portal.db
 data/portal.db-*
+data/content/images/*
+!data/content/images/.gitkeep
+data/content/*.json
 logs/
 .env
 

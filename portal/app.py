@@ -39,7 +39,15 @@ def _mark_price(symbol: str):
 
 
 trading = TradingService(load_trading_config(), store, _mark_price)
-poller = Poller(settings, store, hub, trading)
+
+try:
+    from .content.settings import load_content_settings
+    content_settings = load_content_settings()
+except Exception:
+    log.exception("content settings failed to load — auto-content pipelines disabled")
+    content_settings = None
+
+poller = Poller(settings, store, hub, trading, content_settings)
 
 
 @asynccontextmanager
@@ -82,6 +90,20 @@ async def lifespan(_app: FastAPI):
             "Auto-execute on signals: ENABLED (delay %ss, live %s) — arm it in the Trading panel",
             tc.auto_delay_sec, "allowed" if tc.auto_allow_live else "blocked (set TRADE_AUTO_ALLOW_LIVE=1)",
         )
+    if content_settings is not None and content_settings.enabled:
+        pipelines = [
+            name for name, on in (
+                ("news", content_settings.news_enabled),
+                ("hot_movers", content_settings.hot_movers_enabled),
+                ("signals_auto", content_settings.signals_auto_enabled),
+            ) if on
+        ]
+        log.info(
+            "Auto-content -> Binance Square: ENABLED %s  (dry_run=%s, language=%s)",
+            pipelines, content_settings.dry_run, content_settings.content_language,
+        )
+    else:
+        log.info("Auto-content -> Binance Square: OFF (set CONTENT_ENABLED=1 in .env to enable)")
     try:
         yield
     finally:
