@@ -31,14 +31,24 @@ by symbol (`SIGNALS_AUTO_DEDUPE_HOURS`), so the same coin never posts twice with
 window regardless of which one found it first.
 
 **Optional second Binance Square account.** Set `BINANCE_SQUARE_OPENAPI_KEY_2` (a
-separate key from that other account's own Creator Center) to mirror every signals_auto
-post (both trigger paths) to it as well. news/hot_movers are NOT mirrored — they stay on
-the primary account only. The two
-accounts post independently (`portal/content/pipelines.py` `_post_to_square`): a failure
-on one never blocks the other, each is logged/notified on its own, and the second
-account has its own separate 100-posts/day quota. Leave it blank for the original
-single-account behavior. There's no second Chrome-extension login path — signals_auto
-always posts through the API for both accounts.
+separate key from that other account's own Creator Center) to give it two kinds of
+content, independent of the primary account:
+
+- **signals_auto is mirrored** — every post (both trigger paths) goes to both accounts
+  (`_post_to_square`, called once per configured key; a failure on one never blocks
+  the other, each is logged/notified on its own).
+- **hot_movers runs on its OWN schedule** — `HOT_MOVERS_2_INTERVAL_HOURS` (default 6h,
+  independent of the primary account's `HOT_MOVERS_INTERVAL_HOURS` = 4h) generates a
+  FRESH Top gainers/losers snapshot each time it fires (`run_hot_movers_acc2`, its own
+  `_hot_movers_acc2_loop` in poller.py) and posts it to the second account only — not a
+  mirror of the primary account's post, since the two intervals drift apart. Toggle with
+  `CONTENT_HOT_MOVERS_2_ENABLED` (default on once the key is set).
+
+news is never sent to the second account. Both second-account pipelines always post
+through the API (no Chrome-extension card — that path is tied to whichever account is
+logged into the local Chrome, the primary one) and have their own separate
+100-posts/day quota. Leave `BINANCE_SQUARE_OPENAPI_KEY_2` blank for the original
+single-account behavior.
 
 Text format for an entry-signal post (`generate_signal_post`) — compact, since the attached
 chart already shows RSI/ADX/MACD/ATR/Volume/confidence:
@@ -125,7 +135,8 @@ Each pipeline can also be switched off individually without touching the others:
 | `CONTENT_LANGUAGE` | `en` | Post language (also used for the signals-auto TA post). |
 | `OPENAI_API_KEY` / `GEMINI_API_KEY` | *(none)* | Whichever a pipeline's `*_TEXT_PROVIDER` needs. |
 | `BINANCE_SQUARE_OPENAPI_KEY` | *(none)* | Required unless `CONTENT_DRY_RUN=1`. Get one at the Square Creator Center — posting-only, can't touch account assets or trading. |
-| `BINANCE_SQUARE_OPENAPI_KEY_2` | *(none)* | Optional second account, mirrored for signals_auto posts only (not news/hot_movers). Own key, own 100-posts/day quota. |
+| `BINANCE_SQUARE_OPENAPI_KEY_2` | *(none)* | Optional second account: mirrors signals_auto posts, plus its own hot_movers schedule below. Not news. Own key, own 100-posts/day quota. |
+| `CONTENT_HOT_MOVERS_2_ENABLED` / `HOT_MOVERS_2_INTERVAL_HOURS` | `true` / `6` | Second account's own Top gainers/losers schedule, independent of the primary account's `HOT_MOVERS_INTERVAL_HOURS`. Only starts if `BINANCE_SQUARE_OPENAPI_KEY_2` is also set. |
 | `CRYPTOPANIC_API_KEY` | *(none)* | Optional extra news source; RSS + Binance announcements work without it. |
 | `SQUARE_EXTENSION_ENABLED` | `false` | Prefer the Chrome-extension posting path (news/hot_movers only) for a real coin card. |
 | `GENERATE_IMAGES` / `IMAGE_PROVIDER` | `true` / `pollinations` | `pollinations` is free; `openai`/`gemini` need their own key + cost money per image (see `data/content/image_costs.json`). |

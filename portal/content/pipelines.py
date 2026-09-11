@@ -88,17 +88,25 @@ def _make_cover_image(cfg: ContentSettings, prompt: str) -> Path | None:
         return None
 
 
-def _publish(cfg: ContentSettings, post_text: str, *, image_paths: list[str] | None, coin_symbol: str | None) -> tuple[bool, str]:
+def _publish(
+    cfg: ContentSettings, post_text: str, *, image_paths: list[str] | None, coin_symbol: str | None,
+    square_api_key: str | None = None, use_extension: bool = True,
+) -> tuple[bool, str]:
     """Prefer the Chrome-extension path (real price/sparkline card) when enabled;
-    fall back to the OpenAPI (no card) on any failure/timeout. Returns (posted, note)."""
-    if cfg.square_extension_enabled:
+    fall back to the OpenAPI (no card) on any failure/timeout. Returns (posted, note).
+
+    `square_api_key` defaults to the primary account; pass BINANCE_SQUARE_OPENAPI_KEY_2
+    for a second account. `use_extension=False` skips the extension entirely — it's
+    tied to whichever account is logged into the local Chrome (the primary one), so a
+    second account always posts through the API."""
+    if use_extension and cfg.square_extension_enabled:
         try:
             post_with_coin_card_via_extension(post_text, coin_symbol=coin_symbol)
             return True, f"posted via Chrome extension (card {coin_symbol})"
         except Exception as exc:
             log.warning("extension post failed (%s) — falling back to API", exc)
 
-    client = BinanceSquareClient(cfg.binance_square_api_key)
+    client = BinanceSquareClient(square_api_key or cfg.binance_square_api_key)
     try:
         if image_paths:
             result = client.post_images(text=post_text, image_paths=image_paths)
@@ -186,6 +194,47 @@ def run_hot_movers(cfg: ContentSettings, telegram=None) -> str:
     else:
         _telegram_notify(telegram, f"⚠️ Hot-movers post failed: {post.title}", note)
     return f"{post.title} -> {note}"
+
+
+def run_hot_movers_acc2(cfg: ContentSettings, telegram=None) -> str:
+    """Same content as run_hot_movers (a fresh Top gainers/losers snapshot generated at
+    call time — NOT the same post mirrored from the primary account's own schedule,
+    since the two run on independent intervals and would drift apart) but published
+    to the SECOND Square account only, via the API (no Chrome-extension card — that
+    path is tied to whichever account is logged into the local Chrome)."""
+    if not cfg.binance_square_api_key_2 and not cfg.dry_run:
+        return "skipped: BINANCE_SQUARE_OPENAPI_KEY_2 not set"
+    api_key = cfg.gemini_api_key if cfg.hot_movers_text_provider == "gemini" else cfg.openai_api_key
+    if not api_key:
+        return f"skipped: no API key for hot_movers_text_provider={cfg.hot_movers_text_provider}"
+
+    movers = fetch_hot_movers(top_n=cfg.hot_movers_top_n, min_volume_usd=cfg.hot_movers_min_volume_usd)
+    if not movers["gainers"]:
+        return "not enough volume data"
+
+    post = generate_hot_movers_post(
+        movers, provider=cfg.hot_movers_text_provider, api_key=api_key,
+        model=cfg.hot_movers_text_model, language=cfg.content_language,
+    )
+    post_text = f"{post.title}\n\n{post.body}"
+
+    if cfg.dry_run:
+        return f"[DRY RUN] (acc2) {post.title}"
+
+    cover = _make_cover_image(cfg, post.image_prompt)
+    posted, note = _publish(
+        cfg, post_text, image_paths=[str(cover)] if cover else None, coin_symbol=None,
+        square_api_key=cfg.binance_square_api_key_2, use_extension=False,
+    )
+    if posted:
+        record_published_post(
+            post_id=None, share_link=None, title=post.title,
+            source_url="binance-24hr-ticker-acc2", had_cover_image=cover is not None,
+        )
+        _telegram_notify(telegram, "📣 Square hot_movers (acc2)", note)
+    else:
+        _telegram_notify(telegram, f"⚠️ hot_movers (acc2) failed: {post.title}", note)
+    return f"acc2: {post.title} -> {note}"
 
 
 # ------------------------------------------------------------- signals-auto

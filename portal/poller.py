@@ -171,6 +171,10 @@ class Poller:
                 self._tasks.append(asyncio.create_task(self._news_loop(), name="portal-content-news-loop"))
             if self.content.hot_movers_enabled:
                 self._tasks.append(asyncio.create_task(self._hot_movers_loop(), name="portal-content-hotmovers-loop"))
+            if self.content.binance_square_api_key_2 and self.content.hot_movers_2_enabled:
+                self._tasks.append(asyncio.create_task(
+                    self._hot_movers_acc2_loop(), name="portal-content-hotmovers-acc2-loop"
+                ))
             if self.content.signals_auto_enabled:
                 self._tasks.append(asyncio.create_task(self._signals_auto_loop(), name="portal-content-signalsauto-loop"))
 
@@ -427,6 +431,23 @@ class Poller:
             except Exception:
                 log.exception("content/hot_movers pipeline error")
             await asyncio.sleep(max(60, self.content.hot_movers_interval_hours * 3600))
+
+    async def _hot_movers_acc2_loop(self) -> None:
+        """Independent schedule for the second Square account — its own interval
+        (HOT_MOVERS_2_INTERVAL_HOURS), a fresh Top gainers/losers snapshot each time
+        (not a mirror of the primary account's post, since the two intervals drift
+        apart)."""
+        from .content.pipelines import run_hot_movers_acc2
+        await asyncio.sleep(50)
+        while True:
+            try:
+                note = await asyncio.to_thread(run_hot_movers_acc2, self.content, self.telegram)
+                log.info("content/hot_movers_acc2: %s", note)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("content/hot_movers_acc2 pipeline error")
+            await asyncio.sleep(max(60, self.content.hot_movers_2_interval_hours * 3600))
 
     async def _maybe_post_watchlist_signal(self, engine_signal, candles) -> None:
         """A fresh entry on the portal's own fixed watchlist -> post it to Square

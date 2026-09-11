@@ -59,13 +59,20 @@ class ContentSettings:
     news_text_provider: str
     news_text_model: str
 
-    # Hot-movers pipeline
+    # Hot-movers pipeline (primary account)
     hot_movers_enabled: bool
     hot_movers_interval_hours: int
     hot_movers_top_n: int
     hot_movers_min_volume_usd: float
     hot_movers_text_provider: str
     hot_movers_text_model: str
+
+    # Hot-movers on the SECOND account (binance_square_api_key_2) — its own schedule,
+    # same top_n/min_volume/provider/model as above. Only starts if both this is true
+    # AND binance_square_api_key_2 is set. Posts via the API only (no Chrome-extension
+    # path — that's tied to whichever account is logged into the local Chrome).
+    hot_movers_2_enabled: bool
+    hot_movers_2_interval_hours: int
 
     # Signals-auto pipeline (uses the same signal_engine as the rest of the portal)
     signals_auto_enabled: bool
@@ -110,6 +117,8 @@ def load_content_settings() -> ContentSettings:
         hot_movers_min_volume_usd=float(os.environ.get("HOT_MOVERS_MIN_VOLUME_USD", "5000000")),
         hot_movers_text_provider=os.environ.get("HOT_MOVERS_TEXT_PROVIDER", "gemini").strip().lower(),
         hot_movers_text_model=os.environ.get("HOT_MOVERS_TEXT_MODEL", "gemini-2.5-flash-lite"),
+        hot_movers_2_enabled=_bool(os.environ.get("CONTENT_HOT_MOVERS_2_ENABLED"), default=True),
+        hot_movers_2_interval_hours=int(os.environ.get("HOT_MOVERS_2_INTERVAL_HOURS", "6")),
         signals_auto_enabled=_bool(os.environ.get("CONTENT_SIGNALS_AUTO_ENABLED"), default=True),
         signals_auto_interval_minutes=int(os.environ.get("SIGNALS_AUTO_INTERVAL_MINUTES", "30")),
         signals_auto_top_n=int(os.environ.get("SIGNALS_AUTO_TOP_N", "15")),
