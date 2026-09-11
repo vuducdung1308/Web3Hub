@@ -406,31 +406,43 @@ class Poller:
     # off the event loop via to_thread. Import is lazy so the core portal (trading/signals)
     # never needs matplotlib/mplfinance/openai/etc. installed just because they exist.
 
-    async def _news_loop(self) -> None:
-        from .content.pipelines import run_news
-        await asyncio.sleep(20)  # let price/signal loops settle first
+    async def _persisted_loop(self, name: str, interval_sec: int, initial_stagger: int, fn, *args) -> None:
+        """Runs fn(*args) every interval_sec, off the event loop, logging the result —
+        but resuming from where the LAST run (recorded in data/content/loop_state.json)
+        left off rather than from zero, so a portal restart doesn't reset the interval
+        clock. Without this, e.g. a "post every 6h" pipeline would fire again ~1 minute
+        after every restart — invisible normally, but very noticeable during active
+        development where the portal restarts often (that's exactly what happened to
+        hot_movers_acc2 earlier: several posts within an hour instead of one per 6h)."""
+        from .content.schedule_state import get_last_run, set_last_run
+        import time
+
+        last = get_last_run(name)
+        wait = initial_stagger if last is None else max(initial_stagger, interval_sec - (time.time() - last))
+        await asyncio.sleep(wait)
         while True:
             try:
-                note = await asyncio.to_thread(run_news, self.content, self.telegram)
-                log.info("content/news: %s", note)
+                note = await asyncio.to_thread(fn, *args)
+                log.info("content/%s: %s", name, note)
             except asyncio.CancelledError:
                 raise
             except Exception:
-                log.exception("content/news pipeline error")
-            await asyncio.sleep(max(60, self.content.news_interval_hours * 3600))
+                log.exception("content/%s pipeline error", name)
+            set_last_run(name, time.time())
+            await asyncio.sleep(interval_sec)
+
+    async def _news_loop(self) -> None:
+        from .content.pipelines import run_news
+        await self._persisted_loop(
+            "news", max(60, self.content.news_interval_hours * 3600), 20, run_news, self.content, self.telegram
+        )
 
     async def _hot_movers_loop(self) -> None:
         from .content.pipelines import run_hot_movers
-        await asyncio.sleep(40)
-        while True:
-            try:
-                note = await asyncio.to_thread(run_hot_movers, self.content, self.telegram)
-                log.info("content/hot_movers: %s", note)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("content/hot_movers pipeline error")
-            await asyncio.sleep(max(60, self.content.hot_movers_interval_hours * 3600))
+        await self._persisted_loop(
+            "hot_movers", max(60, self.content.hot_movers_interval_hours * 3600), 40,
+            run_hot_movers, self.content, self.telegram,
+        )
 
     async def _hot_movers_acc2_loop(self) -> None:
         """Independent schedule for the second Square account — its own interval
@@ -438,16 +450,10 @@ class Poller:
         (not a mirror of the primary account's post, since the two intervals drift
         apart)."""
         from .content.pipelines import run_hot_movers_acc2
-        await asyncio.sleep(50)
-        while True:
-            try:
-                note = await asyncio.to_thread(run_hot_movers_acc2, self.content, self.telegram)
-                log.info("content/hot_movers_acc2: %s", note)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("content/hot_movers_acc2 pipeline error")
-            await asyncio.sleep(max(60, self.content.hot_movers_2_interval_hours * 3600))
+        await self._persisted_loop(
+            "hot_movers_acc2", max(60, self.content.hot_movers_2_interval_hours * 3600), 50,
+            run_hot_movers_acc2, self.content, self.telegram,
+        )
 
     async def _maybe_post_watchlist_signal(self, engine_signal, candles) -> None:
         """A fresh entry on the portal's own fixed watchlist -> post it to Square
@@ -466,16 +472,10 @@ class Poller:
 
     async def _signals_auto_loop(self) -> None:
         from .content.pipelines import run_signals_auto
-        await asyncio.sleep(60)
-        while True:
-            try:
-                note = await asyncio.to_thread(run_signals_auto, self.content, self.telegram)
-                log.info("content/signals_auto: %s", note)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("content/signals_auto pipeline error")
-            await asyncio.sleep(max(60, self.content.signals_auto_interval_minutes * 60))
+        await self._persisted_loop(
+            "signals_auto", max(60, self.content.signals_auto_interval_minutes * 60), 60,
+            run_signals_auto, self.content, self.telegram,
+        )
 
     async def _ingest_bot_signals(self) -> None:
         """Pick up entries/exits the bot itself wrote to output/signals/*.txt after the
