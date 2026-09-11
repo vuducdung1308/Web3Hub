@@ -14,7 +14,7 @@ Off by default. Nothing posts, no LLM is called, until you set `CONTENT_ENABLED=
 |---|---|---|---|---|
 | **news** | `NEWS_INTERVAL_HOURS` (default 2h) | Binance's own announcements (listings/delistings, no key) + CryptoPanic (needs a key) + RSS (CoinDesk/Cointelegraph/Decrypt) | LLM rewrite, never copy-pastes the source | AI cover image |
 | **hot_movers** | `HOT_MOVERS_INTERVAL_HOURS` (default 4h) | Binance's real 24h ticker — top gainers/losers above a volume floor | LLM writes a short "call the move" intro; the gainer/loser numbers themselves are deterministic, not AI-generated | AI cover image |
-| **signals_auto** | `SIGNALS_AUTO_INTERVAL_MINUTES` (default 30m) | Scans the biggest current movers + a majors fallback list with the **same `signal_engine.compute_entry_signal`** the rest of the portal uses; posts the highest-confidence entry, or a no-trade "market read" on a major if nothing qualifies | LLM writes the intro/reasoning only — every price (entry/SL/TP) is formatted from the signal in code, the model can never mis-state one | Rendered candlestick chart (matplotlib/mplfinance), not AI-generated |
+| **signals_auto** | `SIGNALS_AUTO_INTERVAL_MINUTES` (default 30m) | Scans the biggest current movers + a majors fallback list with the **same `signal_engine.compute_entry_signal`** the rest of the portal uses; posts the highest-confidence entry. No entry qualifies -> posts nothing that pass (no "market read" filler post) | LLM writes only the <=2-line reason — every price (entry/SL/TP) is formatted from the signal in code, the model can never mis-state one | Rendered candlestick chart (matplotlib/mplfinance), not AI-generated |
 
 All three publish through the **Binance Square Creator OpenAPI** (`BINANCE_SQUARE_OPENAPI_KEY`,
 100 posts/day cap). If `SQUARE_EXTENSION_ENABLED=1` and the Chrome extension in
@@ -32,8 +32,8 @@ window regardless of which one found it first.
 
 **Optional second Binance Square account.** Set `BINANCE_SQUARE_OPENAPI_KEY_2` (a
 separate key from that other account's own Creator Center) to mirror every signals_auto
-post (both trigger paths, both the entry-signal and market-read kinds) to it as well.
-news/hot_movers are NOT mirrored — they stay on the primary account only. The two
+post (both trigger paths) to it as well. news/hot_movers are NOT mirrored — they stay on
+the primary account only. The two
 accounts post independently (`portal/content/pipelines.py` `_post_to_square`): a failure
 on one never blocks the other, each is logged/notified on its own, and the second
 account has its own separate 100-posts/day quota. Leave it blank for the original
