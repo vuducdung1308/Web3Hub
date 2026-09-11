@@ -428,6 +428,21 @@ class Poller:
                 log.exception("content/hot_movers pipeline error")
             await asyncio.sleep(max(60, self.content.hot_movers_interval_hours * 3600))
 
+    async def _maybe_post_watchlist_signal(self, engine_signal, candles) -> None:
+        """A fresh entry on the portal's own fixed watchlist -> post it to Square
+        immediately, in addition to (not instead of) the signals-auto pipeline's own
+        30-min scan of the biggest movers. Both paths share the same dedupe file
+        (keyed by symbol) so the same coin never posts twice within the dedupe window
+        regardless of which trigger found it first."""
+        if self.content is None or not (self.content.enabled and self.content.signals_auto_enabled):
+            return
+        try:
+            from .content.pipelines import post_signal_now
+            note = await asyncio.to_thread(post_signal_now, self.content, engine_signal, candles, self.telegram)
+            log.info("content/signals_auto (watchlist): %s", note)
+        except Exception:
+            log.exception("content/signals_auto watchlist-triggered post failed")
+
     async def _signals_auto_loop(self) -> None:
         from .content.pipelines import run_signals_auto
         await asyncio.sleep(60)
@@ -495,6 +510,14 @@ class Poller:
             ev = self._record_entry(symbol, sig, snap)
             if ev:
                 new_events.append(ev)
+                # Fresh entry on the portal's own watchlist -> post to Square right
+                # away, outside the signals-auto pipeline's 30-min scheduled scan.
+                # Fire-and-forget: an LLM call + chart render + upload shouldn't
+                # stall the per-symbol signal loop for the rest of the watchlist.
+                self._tasks.append(asyncio.create_task(
+                    self._maybe_post_watchlist_signal(engine_signal, candles),
+                    name=f"content-watchlist-post-{symbol}",
+                ))
             self.store.open_portal_position(sig)
 
         # --- persist a snapshot row at the slower snapshot cadence ---

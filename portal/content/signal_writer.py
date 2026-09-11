@@ -20,31 +20,25 @@ from src.signal_engine import ExitEvent, TradeSignal
 SIGNAL_SYSTEM_PROMPT = """You are a technical-analysis editor for Binance Square crypto content.
 You receive ALREADY-COMPUTED technical signal data (EMA trend, RSI, MACD, ADX) for one coin.
 
-Task: write content that earns a read past the first line, per Binance Square's own creator
-formula — "Call the move + Your take + Show your trade": state the trade, then give at least
-~50 words of real reasoning so the reader understands the decision in 30 seconds. Posts that
-are pure hype/emoji with zero reasoning get scrolled past, and posts whose confident tone
-doesn't match the actual modest numbers shown get scrolled past too. Match your tone to the
+Task: write ONE short, concrete reason for this setup — at most 2 short sentences (it will
+be shown as a 1-2 line note under the price levels, which are printed separately by the
+system). Plain and factual, no hype adjectives, no emoji, no "🚀🔥". Match your tone to the
 data: an ordinary, moderate setup should read as ordinary and moderate, not as a huge
-opportunity. The "intro" is the 3-second hook — it must state the actual trade immediately,
-not build up to it.
+opportunity.
 
 Requirements:
-- "intro": ONE short sentence stating the trade (direction + coin) up front — plain and
-  factual, no hype adjectives, no emoji, no "🚀🔥".
-- "reasons": an array of 2-3 sentences, each ONE specific, concrete reason for the setup —
-  together with the intro these must total at least ~50 words of real substance (this is
-  the "your take" the reader is actually here for, not a number dump). Each stands alone as
-  its own numbered-list item. Use ONLY the numbers/facts provided, never invent any other
-  figures. In particular: EMA50/EMA200 are trend-average LINES, not the current price — never
-  call them "the current price".
-- Do NOT state specific Take-profit/Stop-loss numbers anywhere — those are appended by the
-  system right after your text as their own block, don't repeat them.
-- Write the ENTIRE response in the language specified in the user message below — do not
-  default to any other language.
-- NO markdown (no **, no *, no # headings, no backticks), no emoji anywhere in intro/reasons.
-- Reply with ONLY a JSON object with 3 keys: "title" (short, includes the coin name), "intro"
-  (the one sentence above), and "reasons" (the array of 2-3 sentences above)."""
+- "reason": a single string, AT MOST 2 short sentences / 2 lines total. Name the specific
+  indicator(s) behind the call (e.g. which EMA relationship, the RSI zone, the ADX reading)
+  — not a vague mood statement. Use ONLY the numbers/facts provided, never invent any other
+  figures. EMA50/EMA200 are trend-average LINES, not the current price — never call them
+  "the current price".
+- Do NOT state specific Entry/Take-profit/Stop-loss numbers — those are printed separately,
+  don't repeat them.
+- Write in the language specified in the user message below — do not default to any other.
+- NO markdown (no **, no *, no # headings, no backticks), no emoji.
+- Reply with ONLY a JSON object with 2 keys: "title" (short, includes the coin name — used
+  only for internal logs/notifications, never shown in the post itself) and "reason" (the
+  string described above)."""
 
 
 # One functional icon per section/line (like the reference layout) — NOT hype-spam.
@@ -414,6 +408,9 @@ def generate_signal_post(
     model: str,
     language: str = "vi",
 ) -> SignalPost:
+    """Compact format: a one-line call, the four price levels, then a <=2-line AI
+    reason. No setup name / confidence / indicator dump in the text — the attached
+    chart image (chart_generator.py) already shows RSI/ADX/MACD/ATR/Volume/R:R."""
     lang_note = "Viết bằng tiếng Việt." if language == "vi" else "Write in English."
     decimals = _decimals_for(signal.entry)
     trend_desc, rsi_desc, macd_desc = _SETUP_DESCRIPTIONS.get(language, _SETUP_DESCRIPTIONS["vi"])[signal.setup]
@@ -434,31 +431,26 @@ def generate_signal_post(
 
     payload = generate_json(provider, SIGNAL_SYSTEM_PROMPT, user_prompt, api_key, model)
 
-    title = strip_markdown(payload["title"]).strip()
-    intro = strip_markdown(payload.get("intro", "")).strip()
-    reasons = _as_reason_list(payload.get("reasons"))
-    numbered_reasons = "\n".join(f"{i + 1}) {r}" for i, r in enumerate(reasons))
-    context_body = f"{intro}\n\n{numbered_reasons}" if numbered_reasons else intro
+    title = strip_markdown(payload.get("title", signal.symbol)).strip()
+    reason = strip_markdown(payload.get("reason", "")).strip()
+    reason = "\n".join([ln for ln in reason.splitlines() if ln.strip()][:2])  # hard cap: 2 lines
+
+    is_long = signal.direction == "LONG"
+    base = _base_symbol(signal.symbol)
+    head = f"{'📈' if is_long else '📉'} BIG {'LONG' if is_long else 'SHORT'} NOW - {signal.symbol}"
+    levels = (
+        f"📍 KEY LEVELS\n"
+        f"Entry: {_format_price(signal.entry, decimals)}\n"
+        f"🛑 SL: {_format_price(signal.stop_loss, decimals)}\n"
+        f"🎯 TP1: {_format_price(signal.take_profit_1, decimals)}\n"
+        f"🎯 TP2: {_format_price(signal.take_profit_2, decimals)}"
+    )
 
     L = _labels(language)
-    T = _ta(language)
-    base = _base_symbol(signal.symbol)
-    header = (
-        f"{_ic('header')}{T['ta_header']} — {base} ({signal.timeframe})\n"
-        f"{_ic('bias')}{T['bias']}: {signal.direction}\n"
-        f"{_ic('setup')}{T['setup']}: {T['setup_names'].get(signal.setup, signal.setup)}\n"
-        f"{_ic('confidence')}{T['confidence']}: {signal.confidence}/100"
-    )
-    caveat = f"{_ic('caveat')}{T['caveat'].format(tf=signal.timeframe)}"
-
-    body = (
-        f"{header}\n\n"
-        f"{context_body}\n\n"
-        f"{_format_analysis_block(signal, language)}\n\n"
-        f"{caveat}\n"
-        f"{L['signal_disclaimer']}\n\n"
-        f"{L['cta']}"
-    )
+    body = f"{head}\n{levels}"
+    if reason:
+        body += f"\n\n{reason}"
+    body += f"\n\n{L['signal_disclaimer']}"
     body = ensure_tokens(body, [f"${base}"])
 
     return SignalPost(title=title, body=body)

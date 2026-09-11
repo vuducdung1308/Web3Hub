@@ -217,9 +217,69 @@ def _recently_posted(symbol: str, state: dict[str, str], hours: int) -> bool:
     return datetime.now(timezone.utc) - posted_at < timedelta(hours=hours)
 
 
-def run_signals_auto(cfg: ContentSettings, telegram=None) -> str:
+def _finalize_and_post(cfg: ContentSettings, post, make_chart, kind: str, chosen: str, telegram) -> str:
+    """Shared tail for both the scheduled signals-auto scan and an instant watchlist
+    post: render the chart, publish, dedupe, log, notify. `dedupe` is re-read/written
+    here (not passed in) so a scheduled pass and a watchlist-triggered post can never
+    race past the same symbol's dedupe window against a stale in-memory copy."""
     from datetime import datetime, timezone
 
+    post_text = post.body if kind == "signal" else f"{post.title}\n\n{post.body}"
+
+    if cfg.dry_run:
+        return f"[DRY RUN] ({kind}) {chosen}: {post.title}"
+
+    chart_path = None
+    try:
+        chart_path = make_chart(IMAGES_DIR / f"{uuid4().hex}.png")
+    except Exception as exc:
+        log.warning("chart render failed (%s) — posting without one", exc)
+
+    client = BinanceSquareClient(cfg.binance_square_api_key)
+    try:
+        result = (
+            client.post_images(text=post_text, image_paths=[str(chart_path)])
+            if chart_path else client.post_text(text=post_text)
+        )
+        dedupe = _load_dedupe()
+        dedupe[chosen] = datetime.now(timezone.utc).isoformat()
+        _save_dedupe(dedupe)
+        record_published_post(
+            post_id=result.id, share_link=result.share_link, title=post.title,
+            source_url=f"signals-auto-{kind}", had_cover_image=chart_path is not None,
+        )
+        _telegram_notify(telegram, f"📈 {kind}: {post.title}", post.body)
+        return f"{kind} {chosen} -> posted id={result.id} link={result.share_link}"
+    except BinanceSquareError as exc:
+        _telegram_notify(telegram, f"⚠️ {kind} failed: {post.title}", str(exc))
+        return f"{kind} {chosen} -> post failed: {exc}"
+
+
+def post_signal_now(cfg: ContentSettings, signal, candles, telegram=None) -> str:
+    """Post ONE already-detected entry signal to Square right away — used when the
+    portal's own watchlist (not the movers scan) fires a fresh entry, so Square isn't
+    limited to the signals-auto pipeline's 30-min cadence. Shares the same dedupe file
+    as run_signals_auto, keyed by symbol, so the two never double-post the same coin
+    within SIGNALS_AUTO_DEDUPE_HOURS."""
+    if not cfg.binance_square_api_key and not cfg.dry_run:
+        return "skipped: BINANCE_SQUARE_OPENAPI_KEY not set"
+    api_key = cfg.gemini_api_key if cfg.signal_text_provider == "gemini" else cfg.openai_api_key
+    if not api_key:
+        return f"skipped: no API key for signal_text_provider={cfg.signal_text_provider}"
+
+    dedupe = _load_dedupe()
+    if _recently_posted(signal.symbol, dedupe, cfg.signals_auto_dedupe_hours):
+        return f"skipped: {signal.symbol} posted within the last {cfg.signals_auto_dedupe_hours}h"
+
+    post = generate_signal_post(
+        signal, provider=cfg.signal_text_provider, api_key=api_key,
+        model=cfg.signal_text_model, language=cfg.content_language,
+    )
+    make_chart = lambda p: generate_signal_chart(signal, candles, p)  # noqa: E731
+    return _finalize_and_post(cfg, post, make_chart, "signal", signal.symbol, telegram)
+
+
+def run_signals_auto(cfg: ContentSettings, telegram=None) -> str:
     if not cfg.binance_square_api_key and not cfg.dry_run:
         return "skipped: BINANCE_SQUARE_OPENAPI_KEY not set"
     api_key = cfg.gemini_api_key if cfg.signal_text_provider == "gemini" else cfg.openai_api_key
@@ -286,31 +346,4 @@ def run_signals_auto(cfg: ContentSettings, telegram=None) -> str:
         make_chart = lambda p: generate_market_chart(snap, candles, p)  # noqa: E731
         kind, chosen = "market-read", symbol
 
-    post_text = f"{post.title}\n\n{post.body}"
-
-    if cfg.dry_run:
-        return f"[DRY RUN] ({kind}) {post.title}"
-
-    chart_path = None
-    try:
-        chart_path = make_chart(IMAGES_DIR / f"{uuid4().hex}.png")
-    except Exception as exc:
-        log.warning("signal chart render failed (%s) — posting without one", exc)
-
-    client = BinanceSquareClient(cfg.binance_square_api_key)
-    try:
-        result = (
-            client.post_images(text=post_text, image_paths=[str(chart_path)])
-            if chart_path else client.post_text(text=post_text)
-        )
-        dedupe[chosen] = datetime.now(timezone.utc).isoformat()
-        _save_dedupe(dedupe)
-        record_published_post(
-            post_id=result.id, share_link=result.share_link, title=post.title,
-            source_url=f"signals-auto-{kind}", had_cover_image=chart_path is not None,
-        )
-        _telegram_notify(telegram, f"📈 Auto {kind}: {post.title}", post.body)
-        return f"{kind} {chosen} -> posted id={result.id} link={result.share_link}"
-    except BinanceSquareError as exc:
-        _telegram_notify(telegram, f"⚠️ Auto {kind} failed: {post.title}", str(exc))
-        return f"{kind} {chosen} -> post failed: {exc}"
+    return _finalize_and_post(cfg, post, make_chart, kind, chosen, telegram)

@@ -22,6 +22,33 @@ All three publish through the **Binance Square Creator OpenAPI** (`BINANCE_SQUAR
 hot_movers prefer posting through it instead — it attaches a real price/sparkline card the
 API can't. signals_auto only ever posts through the API (its own chart image is the visual).
 
+**signals_auto has a second, event-driven trigger.** In addition to its own 30-min scan of
+the biggest movers, a fresh entry signal on the *portal's own watchlist* (the same fixed
+coin list Telegram/trading watch — `portal/poller.py`'s signal loop) posts to Square
+immediately, without waiting for the next scheduled pass (`portal/content/pipelines.py`
+`post_signal_now`, fired from `_process_symbol`). Both triggers share one dedupe file keyed
+by symbol (`SIGNALS_AUTO_DEDUPE_HOURS`), so the same coin never posts twice within that
+window regardless of which one found it first.
+
+Text format for an entry-signal post (`generate_signal_post`) — compact, since the attached
+chart already shows RSI/ADX/MACD/ATR/Volume/confidence:
+```
+📈 BIG LONG NOW - VETUSDT
+📍 KEY LEVELS
+Entry: 0.008336
+🛑 SL: 0.008002
+🎯 TP1: 0.009005
+🎯 TP2: 0.009339
+
+<=2-line AI reason (names the specific indicator(s) behind the call)
+
+<disclaimer>
+
+$VET
+```
+`generate_market_read_post` (the no-trade fallback when nothing qualifies) keeps its older,
+longer layout — it's a different kind of post (no entry/SL/TP to show).
+
 ## Turning it on
 
 1. In `.env`:
