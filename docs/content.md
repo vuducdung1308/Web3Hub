@@ -1,10 +1,15 @@
-# Auto-content pipelines (news / hot movers / signals-auto → Binance Square)
+# Auto-content pipelines (news / hot movers (+ trending topics) / signals-auto → Binance Square)
 
 Three pipelines that write and publish posts to Binance Square on a timer, consolidated
 into this repo from the standalone `/Users/aaa/Binansquare` scripts
 (`main_news.py` + `scheduler.py`, `main_hot_movers.py` + `scheduler_hot_movers.py`,
 `main_signals_auto.py` + `scheduler_signals_auto.py`) — same logic, same prompts, now
 one process (the portal's own), one `.env`, one set of logs.
+
+`hot_movers` is really two content sources sharing one schedule per account: on every
+tick it first tries a **trending-topics** post (new, no Binansquare equivalent — see
+below) and only falls back to the classic Top gainers/losers post when there's no fresh,
+crypto-relevant trending hashtag left to cover.
 
 Off by default. Nothing posts, no LLM is called, until you set `CONTENT_ENABLED=1`.
 
@@ -13,8 +18,9 @@ Off by default. Nothing posts, no LLM is called, until you set `CONTENT_ENABLED=
 | Pipeline | Cadence | Source | Writer | Image |
 |---|---|---|---|---|
 | **news** | `NEWS_INTERVAL_HOURS` (default 2h) | Binance's own announcements (listings/delistings, no key) + CryptoPanic (needs a key) + RSS (CoinDesk/Cointelegraph/Decrypt) | LLM rewrite, never copy-pastes the source | AI cover image |
-| **hot_movers** | `HOT_MOVERS_INTERVAL_HOURS` (default 4h) | Binance's real 24h ticker — top gainers/losers above a volume floor | LLM writes a short "call the move" intro; the gainer/loser numbers themselves are deterministic, not AI-generated | AI cover image |
-| **signals_auto** | `SIGNALS_AUTO_INTERVAL_MINUTES` (default 30m) | Scans the biggest current movers + a majors fallback list with the **same `signal_engine.compute_entry_signal`** the rest of the portal uses; posts the highest-confidence entry, or a compact "market read" on the most actionable major if nothing qualifies | LLM writes only a <=2-line reason for either post kind — every price (entry/SL/TP, or price/resistance/support) is formatted from the signal in code, the model can never mis-state one | Rendered candlestick chart (matplotlib/mplfinance), not AI-generated |
+| **hot_movers** — trending-topic attempt | `HOT_MOVERS_INTERVAL_HOURS` (default 4h, acc1) / `HOT_MOVERS_2_INTERVAL_HOURS` (default 6h, acc2) | Binance Square's own trending-hashtag list (`portal/content/trending_hashtags.py`'s no-key `hashtag/hot-list` call) | LLM decides per-hashtag whether it's actually crypto-relevant (the trending list also carries unrelated macro/political tags) — skips it if not, else writes an original take on the topic | AI cover image |
+| **hot_movers** — fallback | same tick, only when the trending attempt above found nothing usable | Binance's real 24h ticker — top gainers/losers above a volume floor | LLM writes a short "call the move" intro; the gainer/loser numbers themselves are deterministic, not AI-generated | AI cover image |
+| **signals_auto** | `SIGNALS_AUTO_INTERVAL_MINUTES` (default 60m — the scheduled scan is throttled to this cadence, but a real entry signal on the portal's own watchlist still posts instantly regardless, see below) | Scans the biggest current movers + a majors fallback list with the **same `signal_engine.compute_entry_signal`** the rest of the portal uses; posts ONLY when a real LONG/SHORT entry qualifies — the no-trade "market read" filler is disabled (paused at the user's request 2026-09-12: too much low-value posting volume) | LLM writes only a <=2-line reason naming the specific indicator(s) behind the call — every price (Entry/SL/TP) is formatted from the signal in code, the model can never mis-state one | Rendered candlestick chart (matplotlib/mplfinance), not AI-generated |
 
 All three publish through the **Binance Square Creator OpenAPI** (`BINANCE_SQUARE_OPENAPI_KEY`,
 100 posts/day cap). If `SQUARE_EXTENSION_ENABLED=1` and the Chrome extension in
@@ -38,17 +44,79 @@ content, independent of the primary account:
   (`_post_to_square`, called once per configured key; a failure on one never blocks
   the other, each is logged/notified on its own).
 - **hot_movers runs on its OWN schedule** — `HOT_MOVERS_2_INTERVAL_HOURS` (default 6h,
-  independent of the primary account's `HOT_MOVERS_INTERVAL_HOURS` = 4h) generates a
-  FRESH Top gainers/losers snapshot each time it fires (`run_hot_movers_acc2`, its own
-  `_hot_movers_acc2_loop` in poller.py) and posts it to the second account only — not a
-  mirror of the primary account's post, since the two intervals drift apart. Toggle with
-  `CONTENT_HOT_MOVERS_2_ENABLED` (default on once the key is set).
+  independent of the primary account's `HOT_MOVERS_INTERVAL_HOURS` = 4h). Same
+  trending-topic-first / gainers-losers-fallback behavior as the primary account
+  (`run_hot_movers_acc2`, its own `_hot_movers_acc2_loop` in poller.py) — not a mirror
+  of the primary account's post, since the two intervals drift apart and each tries its
+  own trending candidate. Toggle with `CONTENT_HOT_MOVERS_2_ENABLED` (default on once
+  the key is set).
 
 news is never sent to the second account. Both second-account pipelines always post
 through the API (no Chrome-extension card — that path is tied to whichever account is
 logged into the local Chrome, the primary one) and have their own separate
 100-posts/day quota. Leave `BINANCE_SQUARE_OPENAPI_KEY_2` blank for the original
 single-account behavior.
+
+**How the trending-topic attempt works.** Binance Square auto-generates a "hot hashtag"
+list on its own website (e.g. `#BitcoinGoldenCrossConfirms`, `#CPIWatch`) — a live
+signal for what's actually getting engagement on Square right now, no article behind
+it, just the phrase + engagement stats. `trending_hashtags.fetch_trending_topics()`
+pulls that list from the public (no-key) endpoint the site itself calls;
+`trending_topics_writer.py` feeds each hashtag (plus a word-split reading of it, e.g.
+"Bitcoin Golden Cross Confirms") to the LLM, which must first decide whether it's
+actually about crypto markets at all — the trending list also mixes in tags with
+nothing to do with crypto (foreign politics, non-crypto company news). Not-relevant
+topics are skipped (and marked seen, so they aren't re-evaluated every run while still
+trending) rather than forced into a post; `run_hot_movers`/`run_hot_movers_acc2` then
+try the next trending candidate, and only fall back to the classic Top gainers/losers
+post once every scanned candidate is either not relevant or already posted today.
+Relevant topics get an original short take, in the same "event + take" formula as
+news, with the literal hashtag kept in the body so Square's backend parses it as a
+real `#topic` tag.
+
+Dedupe is by hashtag text (`TRENDING_TOPICS_DEDUPE_HOURS`, default 24h) in ONE shared
+file (`trending_topics_posted.json`) across BOTH accounts — once either account posts
+about a hashtag, neither will cover it again until the window passes, so acc1 and acc2
+never write near-duplicate posts about the same trending topic.
+
+This is separate from `pick_relevant_hashtags()` (also in `trending_hashtags.py`),
+which all three pipelines use to *tag* an already-written post with a matching
+trending hashtag when one exists — that one never writes new content, it only adds a
+hashtag line if the post already mentions that hashtag's coin/topic.
+
+**news also tags one rotating "hot coin".** `_with_hot_coin_tag()` (`pipelines.py`)
+appends a `$CASHTAG` for one of the current top-24h gainers (`fetch_hot_movers()`,
+same data as the hot_movers pipeline) to every news post — regardless of whether the
+article is actually about that coin, purely for reach/discovery (same idea as the
+hashtag tagging above). Which gainer gets picked rotates on every call
+(`state.next_rotation_index("news_hot_coin", ...)`, persisted in
+`data/content/rotation_state.json` so it keeps advancing across restarts) so
+consecutive news posts don't all tag the same top mover. Skipped if the post already
+carries 2 of its own cashtags (`MAX_NEWS_CASHTAGS`), to stay under Square's informally
+observed cashtag-spam limit — see `hot_movers_writer.py`'s own note on this.
+
+**Illustrative PnL card, acc1 only.** `portal/content/pnl_card.py`'s `generate_pnl_card()`
+renders a "position card" matching the user's OWN real Binance app share card exactly:
+black background with a large stylized diamond watermark (not a photo — the earlier
+photo-hero design was replaced once the user provided their actual reference card),
+plain circular avatar (their real photo if `PNL_CARD_PHOTO_PATH` is set, else initials
+on a yellow circle), name/timestamp, `{SYMBOL} {Perpetual/Vĩnh cửu}`, side/leverage, one
+big ROI% (no dollar amount — the real reference only shows %), entry/mark price row,
+and a footer with the referral code and an optional QR code (`PNL_CARD_QR_URL`). Labels
+follow `CONTENT_LANGUAGE` (`vi`: Mua/Bán/Vĩnh cửu/Giá vào lệnh/Giá đánh dấu/Mã giới
+thiệu, with Vietnamese comma-decimal number formatting; `en`: Long/Short/Perpetual/
+Entry Price/Mark Price/Referral Code).
+
+`_finalize_and_post` appends it as a SECOND image after the technical chart, acc1 only,
+whenever `PNL_CARD_ENABLED=1` and a referral code + display name are configured (photo
+and QR are optional) — off by default. The price move (and therefore the ROI%) is
+**simulated** — a random ±1.5% off the actual recommended entry price, not a real
+filled order, since most signals are AI-generated analysis rather than a trade the
+account actually opened. Because of that, the rendered image always carries a large,
+high-contrast "MÔ PHỎNG MINH HOẠ — KHÔNG PHẢI VỊ THẾ THẬT" / "SIMULATED — NOT A REAL
+POSITION" banner — this is mandatory, not a cosmetic option, so the card can never be
+mistaken for a genuine Binance app screenshot. `PNL_CARD_LEVERAGE`/`PNL_CARD_MARGIN_USDT`
+set the (also illustrative) position size used to convert the price move into an ROI%.
 
 Text format for an entry-signal post (`generate_signal_post`) — compact, since the attached
 chart already shows RSI/ADX/MACD/ATR/Volume/confidence:
@@ -66,22 +134,18 @@ Entry: 0.008336
 
 $VET
 ```
-`generate_market_read_post` (the no-trade fallback when nothing qualifies) uses the same
-compact grammar — Price/Resistance/Support instead of Entry/SL/TP (there is no trade),
-~10 lines total, same `generate_market_chart` chart image as before:
-```
-🧭 MARKET READ - SOLUSDT
-📍 LEVELS
-Price: 99.3100
-🎯 Resistance: 101.9500
-🛑 Support: 98.5000
-
-<=2-line AI reason (states the bias/lean + one concrete indicator reading)
-
-<disclaimer>
-
-$SOL
-```
+**Paused 2026-09-12: the "market read" no-trade filler.** `run_signals_auto` used to
+fall back to a compact ~10-line "market read" post (`generate_market_read_post` +
+`generate_market_chart`, Price/Resistance/Support instead of Entry/SL/TP) whenever no
+entry qualified that pass, so a quiet scan still posted something. At the user's
+request this fallback is now disabled — when `best is None`, the function just
+returns a "nothing to post" status and posts nothing. The scan itself still runs on
+its full schedule (so a real entry is still caught promptly), and the instant
+watchlist-triggered path (`post_signal_now`, below) was never affected — it only ever
+posts real entries, never had a market-read variant. `generate_market_read_post` /
+`generate_market_chart` / `signal_engine.market_snapshot` are untouched in their own
+modules (not deleted) so this is a one-line revert in `run_signals_auto`
+(`portal/content/pipelines.py`) if the fallback is wanted back later.
 
 ## Turning it on
 
@@ -95,16 +159,20 @@ $SOL
    CRYPTOPANIC_API_KEY=             # optional
    ```
 2. Restart. The log prints `Auto-content -> Binance Square: ENABLED ['news', 'hot_movers',
-   'signals_auto']  (dry_run=True, ...)` and each pipeline's first pass fires a short time
-   after startup (staggered 20s/40s/60s so they don't collide). With `CONTENT_DRY_RUN=1`
+   'signals_auto']  (dry_run=True, ...)` and each pipeline's first pass fires a short
+   time after startup (staggered so they don't collide). With `CONTENT_DRY_RUN=1`
    nothing is posted — the log line for each pass starts with `[DRY RUN]` and shows the
-   title it would have posted.
+   title it would have posted (prefixed `trending ...` when it's the trending-topic
+   attempt, otherwise the gainers/losers fallback).
 3. Once a dry-run pass looks right for all three, set `CONTENT_DRY_RUN=0` and restart —
    this is the only switch that makes any of this post for real.
 
 Each pipeline can also be switched off individually without touching the others:
 `CONTENT_NEWS_ENABLED`, `CONTENT_HOT_MOVERS_ENABLED`, `CONTENT_SIGNALS_AUTO_ENABLED`
-(all default `true` once `CONTENT_ENABLED=1`).
+(all default `true` once `CONTENT_ENABLED=1`). There's no separate switch for the
+trending-topic attempt — it's part of `hot_movers` (skip it by leaving
+`TRENDING_TOPICS_TEXT_PROVIDER`'s key unset, which makes it silently fall through to
+the gainers/losers post every time).
 
 ## Where things live
 
@@ -112,18 +180,22 @@ Each pipeline can also be switched off individually without touching the others:
   (`news_fetcher.py`, `ai_rewriter.py`, `hot_movers.py`, `hot_movers_writer.py`,
   `signal_writer.py`, `chart_generator.py`, `image_generator.py`, `binance_square_client.py`,
   `square_extension_bridge.py`, `coin_tags.py`, `text_utils.py`, `watermark.py`,
-  `cost_tracker.py`, `state.py`, `ai_json.py`); `pipelines.py` has the three `run_*()`
-  entry points; `settings.py` loads `ContentSettings` from `.env`; `_bot_path.py` puts
-  `BOT_ROOT` on `sys.path` so `signal_writer.py`/`chart_generator.py` can import the bot's
-  own `src.signal_engine` / `src.price_data` / `src.indicators` — the exact same engine
-  the rest of the portal already uses for signals.
+  `cost_tracker.py`, `state.py`, `ai_json.py`), plus two new ones for the trending-topic
+  attempt (`trending_hashtags.py`, `trending_topics_writer.py`); `pipelines.py` has the
+  three `run_*()` entry points (`_try_trending_topic()` is the shared helper
+  `run_hot_movers`/`run_hot_movers_acc2` each call first); `settings.py` loads
+  `ContentSettings` from `.env`; `_bot_path.py` puts `BOT_ROOT` on `sys.path` so
+  `signal_writer.py`/`chart_generator.py` can import the bot's own `src.signal_engine` /
+  `src.price_data` / `src.indicators` — the exact same engine the rest of the portal
+  already uses for signals.
 - Scheduling: three more `asyncio` loops in `portal/poller.py` (`_news_loop`,
-  `_hot_movers_loop`, `_signals_auto_loop`), next to the existing price/signal/auto loops
-  — no separate process, no APScheduler, no extra LaunchAgent.
+  `_hot_movers_loop`, `_signals_auto_loop`), next to the existing price/signal/auto
+  loops — no separate process, no APScheduler, no extra LaunchAgent.
 - Data: `data/content/` — `posted_urls.json` (news dedup), `published_posts.json`
   (permanent history of everything posted), `signals_auto_posted.json` (per-symbol
-  dedupe for signals_auto), `image_costs.json` (rough per-image cost estimate),
-  `images/` (generated cover/chart PNGs). All gitignored.
+  dedupe for signals_auto), `trending_topics_posted.json` (per-hashtag dedupe for the
+  trending-topic attempt, shared by both accounts), `image_costs.json` (rough per-image
+  cost estimate), `images/` (generated cover/chart PNGs). All gitignored.
 
 ## Config reference (in addition to `PORTAL_*`/`TRADE_*`)
 
@@ -131,7 +203,7 @@ Each pipeline can also be switched off individually without touching the others:
 |---|---|---|
 | `CONTENT_ENABLED` | `false` | Master switch for all three loops. |
 | `CONTENT_DRY_RUN` | `true` | Generate + log, never actually post. Flip to `false` only after reviewing a dry-run pass. |
-| `CONTENT_NEWS_ENABLED` / `CONTENT_HOT_MOVERS_ENABLED` / `CONTENT_SIGNALS_AUTO_ENABLED` | `true` | Per-pipeline switch. |
+| `CONTENT_NEWS_ENABLED` / `CONTENT_HOT_MOVERS_ENABLED` / `CONTENT_SIGNALS_AUTO_ENABLED` | `true` | Per-pipeline switch (the trending-topic attempt is part of `hot_movers`, no separate switch). |
 | `CONTENT_LANGUAGE` | `en` | Post language (also used for the signals-auto TA post). |
 | `OPENAI_API_KEY` / `GEMINI_API_KEY` | *(none)* | Whichever a pipeline's `*_TEXT_PROVIDER` needs. |
 | `BINANCE_SQUARE_OPENAPI_KEY` | *(none)* | Required unless `CONTENT_DRY_RUN=1`. Get one at the Square Creator Center — posting-only, can't touch account assets or trading. |
@@ -142,9 +214,10 @@ Each pipeline can also be switched off individually without touching the others:
 | `GENERATE_IMAGES` / `IMAGE_PROVIDER` | `true` / `pollinations` | `pollinations` is free; `openai`/`gemini` need their own key + cost money per image (see `data/content/image_costs.json`). |
 | `WATERMARK_TEXT` | *(none)* | Stamped on generated cover images. |
 | `NEWS_INTERVAL_HOURS`, `NEWS_POSTS_PER_RUN`, `NEWS_TEXT_PROVIDER`, `NEWS_TEXT_MODEL` | `2`, `1`, `gemini`, `gemini-2.5-flash-lite` | News pipeline. |
-| `HOT_MOVERS_INTERVAL_HOURS`, `HOT_MOVERS_TOP_N`, `HOT_MOVERS_MIN_VOLUME_USD`, `HOT_MOVERS_TEXT_PROVIDER`, `HOT_MOVERS_TEXT_MODEL` | `4`, `5`, `5000000`, `gemini`, `gemini-2.5-flash-lite` | Hot-movers pipeline. |
+| `HOT_MOVERS_INTERVAL_HOURS`, `HOT_MOVERS_TOP_N`, `HOT_MOVERS_MIN_VOLUME_USD`, `HOT_MOVERS_TEXT_PROVIDER`, `HOT_MOVERS_TEXT_MODEL` | `4`, `5`, `5000000`, `gemini`, `gemini-2.5-flash-lite` | Hot-movers pipeline's own schedule (acc1) and gainers/losers-fallback text/model — also the cadence for the trending-topic attempt tried first each tick. |
+| `TRENDING_TOPICS_SCAN_LIMIT`, `TRENDING_TOPICS_DEDUPE_HOURS`, `TRENDING_TOPICS_TEXT_PROVIDER`, `TRENDING_TOPICS_TEXT_MODEL` | `15`, `24`, `gemini`, `gemini-2.5-flash-lite` | How many of Square's top trending hashtags `run_hot_movers`/`run_hot_movers_acc2` scan each tick, how long (shared across both accounts) before the same hashtag can be tried again, and the writer's model. |
 | `SIGNAL_TIMEFRAME`, `SIGNAL_TEXT_PROVIDER`, `SIGNAL_TEXT_MODEL` | `1h`, `gemini`, `gemini-2.5-flash-lite` | Signals-auto text/model. |
-| `SIGNALS_AUTO_INTERVAL_MINUTES`, `SIGNALS_AUTO_TOP_N`, `SIGNALS_AUTO_MIN_VOLUME_USD`, `SIGNALS_AUTO_DEDUPE_HOURS`, `SIGNALS_AUTO_MAJORS` | `30`, `15`, `5000000`, `4`, `BTC,ETH,BNB,SOL,XRP,DOGE,ADA,TRX,LINK,AVAX` | Signals-auto scan universe + dedupe. |
+| `SIGNALS_AUTO_INTERVAL_MINUTES`, `SIGNALS_AUTO_TOP_N`, `SIGNALS_AUTO_MIN_VOLUME_USD`, `SIGNALS_AUTO_DEDUPE_HOURS`, `SIGNALS_AUTO_MAJORS` | `60`, `15`, `5000000`, `4`, `BTC,ETH,BNB,SOL,XRP,DOGE,ADA,TRX,LINK,AVAX` | Signals-auto scan universe + dedupe. Mirrored to both accounts on this ONE shared schedule (unlike hot_movers, there's no separate acc2 interval for signals_auto). |
 
 ## Migrating from the standalone Binansquare scripts
 

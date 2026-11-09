@@ -1,4 +1,5 @@
-"""Detect which crypto token a news item is about, to attach a $CASHTAG to the post.
+"""Detect which crypto token (or, optionally, tokenized stock) a post is about, to
+attach a $CASHTAG to it.
 
 Per Binance's own Square Post skill docs: "`$coin` and `#topic` text passes through
 verbatim — the backend parses them." — so a correctly-formatted $CASHTAG (e.g. $BTC)
@@ -83,14 +84,41 @@ _NAME_PATTERNS = [
     (re.compile(rf"\b{re.escape(name)}\b", re.IGNORECASE), symbol) for name, symbol in _NAME_TO_SYMBOL.items()
 ]
 
+# Large-cap stocks Binance also lists as tokenized equities (bstock) — same $CASHTAG
+# mechanism, opt-in via extract_cashtags(include_stocks=True) since most pipelines here
+# are crypto-only and shouldn't suddenly start tagging stocks. Best-effort list (not a
+# live Binance catalog) — adjust if Binance's actual bstock lineup differs.
+_STOCK_NAME_TO_SYMBOL = {
+    "apple": "AAPL",
+    "tesla": "TSLA",
+    "nvidia": "NVDA",
+    "alphabet": "GOOGL",
+    "amazon": "AMZN",
+    "microsoft": "MSFT",
+    "meta platforms": "META",
+    "netflix": "NFLX",
+    "coinbase": "COIN",
+    "microstrategy": "MSTR",
+    "advanced micro devices": "AMD",
+}
+_STOCK_TICKERS = ["AAPL", "TSLA", "NVDA", "GOOGL", "AMZN", "MSFT", "META", "NFLX", "COIN", "MSTR", "AMD"]
 
-def extract_cashtags(text: str, limit: int = 2) -> list[str]:
-    """Return up to `limit` $CASHTAGS (e.g. ["$BTC"]) detected in text, in order found."""
+_STOCK_TICKER_PATTERNS = [(re.compile(rf"\b{re.escape(t)}\b"), t) for t in _STOCK_TICKERS]
+_STOCK_NAME_PATTERNS = [
+    (re.compile(rf"\b{re.escape(name)}\b", re.IGNORECASE), symbol) for name, symbol in _STOCK_NAME_TO_SYMBOL.items()
+]
+
+
+def extract_cashtags(text: str, limit: int = 2, include_stocks: bool = False) -> list[str]:
+    """Return up to `limit` $CASHTAGS (e.g. ["$BTC"]) detected in text, in order found.
+    Pass include_stocks=True to also detect the tokenized-stock names/tickers above."""
+    name_patterns = _NAME_PATTERNS + (_STOCK_NAME_PATTERNS if include_stocks else [])
+    ticker_patterns = _TICKER_PATTERNS + (_STOCK_TICKER_PATTERNS if include_stocks else [])
     found: list[str] = []
-    for pattern, symbol in _NAME_PATTERNS:
+    for pattern, symbol in name_patterns:
         if pattern.search(text) and symbol not in found:
             found.append(symbol)
-    for pattern, symbol in _TICKER_PATTERNS:
+    for pattern, symbol in ticker_patterns:
         if pattern.search(text) and symbol not in found:
             found.append(symbol)
     return [f"${s}" for s in found[:limit]]

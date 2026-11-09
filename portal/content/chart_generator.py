@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import matplotlib
 
@@ -30,10 +30,11 @@ import pandas as pd
 from matplotlib.patches import FancyBboxPatch
 
 from . import _bot_path  # noqa: F401  (side effect: BOT_ROOT on sys.path)
-from ..chartlab import compute_overlays
-from src.indicators import ema
 from src.price_data import Candle
-from src.signal_engine import EMA_FAST_TREND, EMA_SLOW_TREND, EMA_ULTRAFAST_TREND, MarketSnapshot, TradeSignal
+from src.signal_engine import TradeSignal
+
+if TYPE_CHECKING:  # only the (unused) market-read chart needs it; older bundled engines lack it
+    from src.signal_engine import MarketSnapshot
 
 CANDLES_ON_CHART = 96
 GREEN, RED, GOLD, BLUE = "#2ebd85", "#f6465d", "#f0b90b", "#4a90e2"
@@ -42,113 +43,87 @@ BG = "#0d1017"
 PANEL_BG = "#161b24"
 
 
-def _candles_to_dicts(candles: list[Candle]) -> list[dict]:
-    return [
-        {"t": c.open_time // 1000, "o": c.open, "h": c.high, "l": c.low, "c": c.close, "v": c.volume}
-        for c in candles
-    ]
+WHITE = "#e6e9ef"
 
 
-def _draw_overlays(price_ax, candles: list[Candle], n_tail: int, decimals: int) -> None:
-    """Trendlines, S/R zones, RSI divergence markers, liquidity pools, volume profile
-    — same chartlab.py heuristics the web dashboard's interactive chart uses, computed
-    over the SAME candles already being plotted (no re-fetch). x-axis is plain integer
-    candle-index (0..n_tail-1) — verified empirically against mplfinance's own layout,
-    it does not use real calendar-time spacing."""
-    overlays = compute_overlays(_candles_to_dicts(candles))
-    offset = len(candles) - n_tail  # tail[i] == candles[offset + i]
-    time_pos = {c.open_time // 1000: i for i, c in enumerate(candles)}
+def _linreg(xs: list[float], ys: list[float]) -> tuple[float, float]:
+    """Least-squares slope/intercept. Falls back to a flat line at the mean if the
+    x-values are degenerate (e.g. a single-candle window)."""
+    n = len(xs)
+    mean_x, mean_y = sum(xs) / n, sum(ys) / n
+    denom = sum((x - mean_x) ** 2 for x in xs)
+    if denom == 0:
+        return 0.0, mean_y
+    slope = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / denom
+    return slope, mean_y - slope * mean_x
 
-    def x_of(t: int) -> Optional[float]:
-        idx = time_pos.get(t)
-        if idx is None:
-            return None
-        return max(0.0, min(n_tail - 1.0, idx - offset))
 
-    def in_view(t: int) -> bool:
-        """True if t's candle is within the visible tail — a divergence whose later
-        pivot is older than that would otherwise clip both ends to the same edge."""
-        idx = time_pos.get(t)
-        return idx is not None and 0 <= idx - offset <= n_tail - 1
+def _draw_flag_channel(price_ax, candles: list[Candle], n_tail: int, direction: Optional[str]) -> None:
+    """A trader's minimal freehand style, not the old indicator-dump: two parallel
+    white lines fit through the recent highs/lows (the consolidation "flag"), plus one
+    bold arrow projecting a breakout in the signal's own direction — same idea as
+    someone sketching a channel + an arrow on TradingView, nothing else on the chart.
+    x-axis is plain integer candle-index (0..n_tail-1), matching mplfinance's own
+    layout (verified empirically — it does not use real calendar-time spacing)."""
+    window_n = min(24, n_tail)
+    if window_n < 4:
+        return  # not enough bars to fit a meaningful channel
+    window = candles[-window_n:]
+    start_x = n_tail - window_n
+    xs = list(range(window_n))
+    highs = [c.high for c in window]
+    lows = [c.low for c in window]
 
-    xlim = price_ax.get_xlim()
+    slope_h, intercept_h = _linreg(xs, highs)
+    slope_l, intercept_l = _linreg(xs, lows)
+    # Share one slope between both lines (their average) so the channel reads as two
+    # parallel boundaries, the way a trader draws it by hand, not two independent fits
+    # that may converge or diverge.
+    slope = (slope_h + slope_l) / 2
+    mean_x = sum(xs) / window_n
+    intercept_h = (sum(highs) / window_n) - slope * mean_x
+    intercept_l = (sum(lows) / window_n) - slope * mean_x
 
-    # --- support / resistance zones: full-width shaded bands (top 3 by touches —
-    # chartlab returns up to 5, more than that just stacks unreadable labels) ---
-    for z in overlays.get("sr_zones", [])[:3]:
-        color = RED if z["kind"] == "resistance" else GREEN
-        price_ax.axhspan(z["low"], z["high"], facecolor=color, alpha=0.08, zorder=0)
-        price_ax.annotate(
-            f"{'R' if z['kind'] == 'resistance' else 'S'}·{z['touches']}",
-            xy=(0.0, z["mid"]), xycoords=("axes fraction", "data"),
-            va="center", ha="left", fontsize=6, color=color, fontweight="bold",
-            alpha=0.85, zorder=4, annotation_clip=False,
-            xytext=(2, 5), textcoords="offset points",
-        )
+    x0, x1 = start_x, start_x + window_n - 1
+    upper0, upper1 = slope * 0 + intercept_h, slope * (window_n - 1) + intercept_h
+    lower0, lower1 = slope * 0 + intercept_l, slope * (window_n - 1) + intercept_l
 
-    # --- trendlines: diagonal, dotted once broken ---
-    for tl in overlays.get("trendlines", []):
-        p1, p2 = tl["points"]
-        x1, x2 = x_of(p1["t"]), x_of(p2["t"])
-        if x1 is None or x2 is None or x1 == x2:
-            continue
-        color = GREEN if tl["kind"] == "up" else RED
-        price_ax.plot(
-            [x1, x2], [p1["price"], p2["price"]], color=color, linewidth=1.1,
-            linestyle=":" if tl["broken"] else "--", alpha=0.8, zorder=3,
-        )
+    price_ax.plot([x0, x1], [upper0, upper1], color=WHITE, linewidth=1.6, alpha=0.9, zorder=6, solid_capstyle="round")
+    price_ax.plot([x0, x1], [lower0, lower1], color=WHITE, linewidth=1.6, alpha=0.9, zorder=6, solid_capstyle="round")
 
-    # --- RSI divergence: connect the two price pivots, mark the later one (most
-    # recent 2 only — chartlab returns up to 4) ---
-    for dv in overlays.get("divergences", [])[-2:]:
-        p1, p2 = dv["price"][0], dv["price"][1]
-        if not in_view(p2["t"]):
-            continue
-        x1, x2 = x_of(p1["t"]), x_of(p2["t"])
-        if x1 is None or x2 is None:
-            continue
-        color = RED if dv["kind"] == "bearish" else GREEN
-        y1, y2 = p1["v"], p2["v"]
-        price_ax.plot([x1, x2], [y1, y2], color=color, linewidth=1.0, linestyle="-.", alpha=0.75, zorder=3)
-        price_ax.scatter([x2], [y2], s=22, color=color, marker="v" if dv["kind"] == "bearish" else "^",
-                          zorder=5, edgecolors=BG, linewidths=0.5)
-        price_ax.annotate(
-            f"{dv['kind']} div", xy=(x2, y2), xytext=(2, 6 if dv["kind"] == "bearish" else -10),
-            textcoords="offset points", fontsize=6, color=color, fontweight="bold", zorder=5,
-        )
+    if direction not in ("LONG", "SHORT"):
+        return  # no clear bias -> channel only, no breakout arrow to draw
 
-    # --- liquidity pools: thin gold dotted lines (top 2 — more just clutters the
-    # same left edge the S/R labels already use) ---
-    for pool in overlays.get("liquidity", {}).get("pools", [])[:2]:
-        price_ax.axhline(pool["price"], color=GOLD, linewidth=0.8, linestyle=(0, (1, 2)), alpha=0.55, zorder=2)
-        price_ax.annotate(
-            f"liq·{pool['count']}", xy=(0.0, pool["price"]), xycoords=("axes fraction", "data"),
-            va="center", ha="left", fontsize=6, color=GOLD, alpha=0.8, zorder=4,
-            xytext=(2, -8), textcoords="offset points", annotation_clip=False,
-        )
+    channel_height = max(upper1 - lower1, upper0 - lower0)
+    if channel_height <= 0:
+        channel_height = max(upper1, lower1) * 0.02  # degenerate fallback, still visible
+    arrow_x0, arrow_y0 = x1, (upper1 + lower1) / 2
+    arrow_dx = max(6.0, window_n * 0.5)
+    arrow_dy = channel_height * 2.4
 
-    # --- volume profile: horizontal bars hugging the right edge ---
-    vp = overlays.get("volume_profile") or {}
-    bins = vp.get("bins") or []
-    if len(bins) >= 2:
-        max_vol = vp.get("max_bin_volume") or max(b["volume"] for b in bins) or 1.0
-        step = bins[1]["price"] - bins[0]["price"]
-        vp_max_width = (xlim[1] - xlim[0]) * 0.16
-        for b in bins:
-            w = (b["volume"] / max_vol) * vp_max_width
-            if w <= 0:
-                continue
-            price_ax.barh(
-                b["price"], width=w, left=xlim[1] - w, height=step * 0.9,
-                color=BLUE, alpha=0.16, zorder=0, edgecolor="none",
-            )
-        if vp.get("poc"):
-            price_ax.axhline(vp["poc"], color=BLUE, linewidth=0.9, linestyle="-", alpha=0.5, zorder=2)
-            price_ax.annotate(
-                "POC", xy=(1.0, vp["poc"]), xycoords=("axes fraction", "data"),
-                va="center", ha="right", fontsize=6, color=BLUE, fontweight="bold",
-                alpha=0.9, zorder=4, xytext=(-2, 8), textcoords="offset points", annotation_clip=False,
-            )
+    # Cap the vertical reach to whatever headroom already exists in the price axis
+    # (from the candle wicks / EMA lines) rather than extending ylim to fit — a new
+    # y-limit tends to plant a fresh axis tick right at the new boundary, which visibly
+    # collides with the header row (a fixed-figure-position element) above the plot.
+    y_bottom, y_top = price_ax.get_ylim()
+    room = (y_top - arrow_y0) if direction == "LONG" else (arrow_y0 - y_bottom)
+    if room > 0:
+        arrow_dy = min(arrow_dy, room * 0.85)
+    arrow_dy *= 1 if direction == "LONG" else -1
+    arrow_x1, arrow_y1 = arrow_x0 + arrow_dx, arrow_y0 + arrow_dy
+
+    price_ax.annotate(
+        "", xy=(arrow_x1, arrow_y1), xytext=(arrow_x0, arrow_y0),
+        arrowprops=dict(arrowstyle="-|>", color=WHITE, lw=2.4, alpha=0.95, mutation_scale=20),
+        zorder=7, annotation_clip=False,
+    )
+
+    # Extend the x-axis (only) so the arrow has real "future" blank space to point
+    # into, same as a live TradingView chart always showing empty space past the last
+    # candle — safe to extend since the x-tick/date labels live at the bottom, nowhere
+    # near the header.
+    x_left, x_right = price_ax.get_xlim()
+    price_ax.set_xlim(x_left, max(x_right, arrow_x1 + 2))
 
 
 def _decimals_for(value: float) -> int:
@@ -163,15 +138,6 @@ def _fmt(v: float, d: int) -> str:
     return f"{v:,.{d}f}"
 
 
-def _ema_tail(closes: list[float], period: int, n: int) -> list[float]:
-    series = ema(closes, period)
-    if not series:
-        return [float("nan")] * n
-    if len(series) >= n:
-        return series[-n:]
-    return [float("nan")] * (n - len(series)) + series
-
-
 @dataclass
 class _ChartMeta:
     symbol: str
@@ -182,6 +148,7 @@ class _ChartMeta:
     ohlc: tuple[float, float, float, float]
     pct_change: float
     levels: list[tuple[float, str, str]]  # (price, label, color) — drawn as dashed hline + right pill
+    direction: Optional[str] = None  # "LONG" / "SHORT" / None — drives the breakout-arrow overlay
     zones: list[tuple[float, float, str]] = field(default_factory=list)  # (y0, y1, color) shaded on right 45%
     panel_left: list[tuple[str, str]] = field(default_factory=list)  # (label, value) for the LEVELS box
     panel_right: list[tuple[str, str]] = field(default_factory=list)  # (label, value) for the INDICATORS box
@@ -237,7 +204,6 @@ def _info_box(fig, x: float, y: float, w: float, h: float, title: str, rows: lis
 
 def _render(candles: list[Candle], m: _ChartMeta, out_path: Path) -> Path:
     tail = candles[-CANDLES_ON_CHART:]
-    closes_full = [c.close for c in candles]
     n = len(tail)
     df = pd.DataFrame(
         {
@@ -249,11 +215,6 @@ def _render(candles: list[Candle], m: _ChartMeta, out_path: Path) -> Path:
         },
         index=pd.to_datetime([c.open_time for c in tail], unit="ms"),
     )
-    ema_plots = [
-        mpf.make_addplot(_ema_tail(closes_full, EMA_ULTRAFAST_TREND, n), color=BLUE, width=0.9),
-        mpf.make_addplot(_ema_tail(closes_full, EMA_FAST_TREND, n), color=GOLD, width=0.9),
-        mpf.make_addplot(_ema_tail(closes_full, EMA_SLOW_TREND, n), color=GREEN, width=1.1),
-    ]
     hlines = dict(
         hlines=[lv[0] for lv in m.levels],
         colors=[lv[2] for lv in m.levels],
@@ -263,9 +224,8 @@ def _render(candles: list[Candle], m: _ChartMeta, out_path: Path) -> Path:
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig, axes = mpf.plot(
-        df, type="candle", style=_style(), addplot=ema_plots, hlines=hlines, volume=True,
+        df, type="candle", style=_style(), hlines=hlines, volume=False,
         figratio=(16, 9), figscale=1.35, returnfig=True,
-        panel_ratios=(4.5, 1),
     )
     # mplfinance ignores subplots_adjust — compress every axis into the left ~64%
     # of the figure by hand so the right-side info panel has its own clear space
@@ -279,9 +239,9 @@ def _render(candles: list[Candle], m: _ChartMeta, out_path: Path) -> Path:
             ax.set_position([p.x0, max(p.y0, 0.12), PLOT_RIGHT - p.x0, min(p.height, 0.74)])
     price_ax = axes[0]
 
-    # --- trendlines / S-R / divergence / liquidity / volume profile (chartlab.py) ---
+    # --- flag channel + breakout arrow (minimal freehand style) ---
     try:
-        _draw_overlays(price_ax, candles, n, m.decimals)
+        _draw_flag_channel(price_ax, candles, n, m.direction)
     except Exception:
         pass  # decorative — never let an overlay glitch break the post
 
@@ -310,9 +270,7 @@ def _render(candles: list[Candle], m: _ChartMeta, out_path: Path) -> Path:
         color="#8b93a3", fontsize=8.5,
     )
     fig.text(0.055 + 0.34, 0.905, f"{m.pct_change:+.2f}%", color=chg_color, fontsize=8.5, fontweight="bold")
-    for i, (col, lab) in enumerate(((BLUE, "EMA 20"), (GOLD, "EMA 50"), (GREEN, "EMA 200"))):
-        fig.text(0.055 + i * 0.055, 0.874, lab, color=col, fontsize=8, fontweight="bold")
-    fig.text(0.055 + 3 * 0.055 + 0.01, 0.874, "•  Market structure", color="#6b7280", fontsize=8)
+    fig.text(0.055, 0.874, "•  Market structure", color="#6b7280", fontsize=8)
 
     # --- right info panel (heights follow row counts) ---
     px, pw, top = 0.745, 0.235, 0.855
@@ -362,7 +320,7 @@ def generate_signal_chart(signal: TradeSignal, candles: list[Candle], out_path: 
     m = _ChartMeta(
         symbol=signal.symbol, timeframe=signal.timeframe,
         bias_label=bias_label, bias_color=bias_color, decimals=d,
-        ohlc=(o, h, low, c), pct_change=pct,
+        ohlc=(o, h, low, c), pct_change=pct, direction=signal.direction,
         levels=[
             (signal.stop_loss, "INVALIDATION", RED),
             (signal.entry, "LAST", BLUE),
@@ -403,11 +361,12 @@ def generate_market_chart(snap: MarketSnapshot, candles: list[Candle], out_path:
         "mixed": ("NEUTRAL / MIXED", "#8b93a3"),
     }
     bias_label, bias_color = bias_map.get(snap.bias, ("NEUTRAL", "#8b93a3"))
+    direction = "LONG" if snap.bias == "up-leaning" else "SHORT" if snap.bias == "down-leaning" else None
 
     m = _ChartMeta(
         symbol=snap.symbol, timeframe=snap.timeframe,
         bias_label=bias_label, bias_color=bias_color, decimals=d,
-        ohlc=(o, hi, lo, c), pct_change=pct,
+        ohlc=(o, hi, lo, c), pct_change=pct, direction=direction,
         levels=[
             (snap.recent_high, "20-BAR HIGH", RED),
             (snap.price, "LAST", BLUE),

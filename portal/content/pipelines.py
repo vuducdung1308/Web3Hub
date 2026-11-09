@@ -1,4 +1,4 @@
-"""The three auto-content pipelines, adapted from Binansquare's main_news.py /
+"""The auto-content pipelines, adapted from Binansquare's main_news.py /
 main_hot_movers.py / main_signals_auto.py into plain functions the portal's own
 poller can call on a timer (see portal/poller.py's _news_loop / _hot_movers_loop /
 _signals_auto_loop). Logic is unchanged from the originals; only wiring differs:
@@ -21,7 +21,7 @@ from uuid import uuid4
 from . import _bot_path  # noqa: F401  (side effect: BOT_ROOT on sys.path)
 from .ai_rewriter import rewrite_news_item
 from .binance_square_client import BinanceSquareClient, BinanceSquareError
-from .chart_generator import generate_market_chart, generate_signal_chart
+from .chart_generator import generate_signal_chart
 from .coin_tags import extract_cashtags
 from .cost_tracker import record_image_cost
 from .hot_movers import fetch_hot_movers
@@ -33,17 +33,21 @@ from .image_generator import (
 )
 from .news_fetcher import fetch_hot_news
 from .settings import ContentSettings
-from .signal_writer import generate_market_read_post, generate_signal_post
+from .signal_writer import generate_signal_post
 from .square_extension_bridge import post_with_coin_card_via_extension
-from .state import load_posted_urls, mark_posted, record_published_post, DATA_DIR
+from .state import load_posted_urls, mark_posted, next_rotation_index, record_published_post, DATA_DIR
+from .text_utils import ensure_tokens
+from .trending_hashtags import fetch_trending_hashtags, fetch_trending_topics, pick_relevant_hashtags
+from .trending_topics_writer import generate_trending_topic_post
 from .watermark import add_watermark
 from src.price_data import fetch_klines
-from src.signal_engine import compute_entry_signal, market_snapshot
+from src.signal_engine import compute_entry_signal
 
 log = logging.getLogger("portal.content")
 
 IMAGES_DIR = DATA_DIR / "images"
 DEDUPE_FILE = DATA_DIR / "signals_auto_posted.json"
+TOPIC_DEDUPE_FILE = DATA_DIR / "trending_topics_posted.json"
 
 
 def _telegram_notify(telegram, title: str, body: str) -> None:
@@ -53,6 +57,43 @@ def _telegram_notify(telegram, title: str, body: str) -> None:
         telegram.send(f"{title}\n\n{body}")
     except Exception:
         log.exception("content pipeline telegram notify failed")
+
+
+def _with_trending_hashtags(post_text: str, limit: int = 2) -> str:
+    """Append up to `limit` Square trending hashtags that are actually relevant to this
+    post's coin(s) — never a random popular-but-unrelated one. Best-effort: any failure
+    (network, parsing) just skips the hashtags, never blocks posting."""
+    try:
+        tags = pick_relevant_hashtags(post_text, fetch_trending_hashtags(), limit=limit)
+    except Exception:
+        log.warning("trending hashtags lookup failed", exc_info=True)
+        tags = []
+    return f"{post_text}\n\n{' '.join(tags)}" if tags else post_text
+
+
+MAX_NEWS_CASHTAGS = 2  # Square rejects posts with too many $cashtags — see hot_movers_writer.py
+
+
+def _with_hot_coin_tag(cfg: ContentSettings, post_text: str) -> str:
+    """Append one $CASHTAG for a currently-hot coin (top 24h gainer), rotating through
+    the list on each call (next_rotation_index) so consecutive news posts don't all tag
+    the same top mover — independent of whether the article itself is about that coin
+    (a reach/discovery tag, same idea as _with_trending_hashtags). Skipped if the post
+    already carries MAX_NEWS_CASHTAGS cashtags of its own, to stay under Square's
+    (informally observed) cashtag-spam limit. Best-effort: any failure just skips it."""
+    try:
+        if len(extract_cashtags(post_text, limit=MAX_NEWS_CASHTAGS + 1)) >= MAX_NEWS_CASHTAGS:
+            return post_text
+        movers = fetch_hot_movers(top_n=cfg.hot_movers_top_n, min_volume_usd=cfg.hot_movers_min_volume_usd)
+        gainers = movers["gainers"]
+        if not gainers:
+            return post_text
+        idx = next_rotation_index("news_hot_coin", len(gainers))
+        tag = f"${gainers[idx].base}"
+    except Exception:
+        log.warning("hot-coin tag lookup failed", exc_info=True)
+        return post_text
+    return ensure_tokens(post_text, [tag])
 
 
 def _make_cover_image(cfg: ContentSettings, prompt: str) -> Path | None:
@@ -136,7 +177,8 @@ def run_news(cfg: ContentSettings, telegram=None) -> str:
             item, provider=cfg.news_text_provider, api_key=api_key,
             model=cfg.news_text_model, language=cfg.content_language,
         )
-        post_text = f"{rewritten.title}\n\n{rewritten.body}"
+        post_text = _with_trending_hashtags(f"{rewritten.title}\n\n{rewritten.body}")
+        post_text = _with_hot_coin_tag(cfg, post_text)
 
         if cfg.dry_run:
             results.append(f"[DRY RUN] {rewritten.title}")
@@ -162,9 +204,83 @@ def run_news(cfg: ContentSettings, telegram=None) -> str:
 
 
 # --------------------------------------------------------------- hot movers
+def _try_trending_topic(
+    cfg: ContentSettings, telegram, *, square_api_key: str, use_extension: bool, account_label: str,
+    attach_image: bool = True, include_stocks: bool = False, fallback_cashtags: list[str] | None = None,
+) -> Optional[str]:
+    """Try to write+post about ONE fresh (not posted-today), crypto-relevant trending
+    hashtag for this account slot. Returns a result note if it produced a post attempt
+    (success, failure, or a [DRY RUN] line) — the caller returns that note as-is. Returns
+    None only when every scanned candidate was either already posted today (shared
+    dedupe across both accounts — a topic used by acc1 isn't retried by acc2 either) or
+    not crypto-relevant; the caller's hot_movers content is the fallback for None.
+
+    `attach_image=False` (used for acc2, per user request) skips cover-image generation
+    entirely for this post type — trending-topic posts go out as text-only on that
+    account. `include_stocks`/`fallback_cashtags` (also acc2-only, per user request) let
+    a relevant tokenized-stock cashtag count as "relevant" too, and guarantee SOME
+    cashtag (falling back to e.g. $BTC/$ETH) when nothing relevant is found at all."""
+    from datetime import datetime, timezone
+
+    api_key = cfg.gemini_api_key if cfg.trending_topics_text_provider == "gemini" else cfg.openai_api_key
+    if not api_key:
+        return None  # no key configured for this pipeline -> silently fall back
+
+    dedupe = _load_dedupe(TOPIC_DEDUPE_FILE)
+    topics = fetch_trending_topics(limit=cfg.trending_topics_scan_limit)
+    candidates = [t for t in topics if not _recently_posted(t["hashtag"], dedupe, cfg.trending_topics_dedupe_hours)]
+
+    for topic in candidates:
+        post = generate_trending_topic_post(
+            topic["hashtag"], topic, provider=cfg.trending_topics_text_provider,
+            api_key=api_key, model=cfg.trending_topics_text_model, language=cfg.content_language,
+            include_stocks=include_stocks, fallback_cashtags=fallback_cashtags,
+        )
+        if not post.relevant:
+            # Don't re-evaluate this one again today; try the next candidate now.
+            dedupe[topic["hashtag"]] = datetime.now(timezone.utc).isoformat()
+            continue
+
+        if cfg.dry_run:
+            _save_dedupe(dedupe, TOPIC_DEDUPE_FILE)
+            return f"[DRY RUN]{account_label} trending {topic['hashtag']}: {post.title}"
+
+        cover = _make_cover_image(cfg, post.image_prompt) if attach_image else None
+        first_coin = (extract_cashtags(post.body, limit=1) or [None])[0]
+        first_coin = first_coin.lstrip("$") if first_coin else None
+        posted, note = _publish(
+            cfg, post.body, image_paths=[str(cover)] if cover else None, coin_symbol=first_coin,
+            square_api_key=square_api_key, use_extension=use_extension,
+        )
+        if posted:
+            dedupe[topic["hashtag"]] = datetime.now(timezone.utc).isoformat()
+            record_published_post(
+                post_id=None, share_link=None, title=post.title,
+                source_url=f"trending-topic-{topic['hashtag']}{account_label}", had_cover_image=cover is not None,
+            )
+            _telegram_notify(telegram, f"🔥 New post{account_label}: {post.title}", post.body)
+        else:
+            _telegram_notify(telegram, f"⚠️ Trending-topic post failed{account_label}: {post.title}", note)
+        _save_dedupe(dedupe, TOPIC_DEDUPE_FILE)
+        return f"trending {topic['hashtag']} -> {note}"
+
+    _save_dedupe(dedupe, TOPIC_DEDUPE_FILE)
+    return None
+
+
 def run_hot_movers(cfg: ContentSettings, telegram=None) -> str:
+    """Each scheduled slot tries a fresh trending-topic post FIRST (_try_trending_topic)
+    — only when every trending candidate is already posted-today or not crypto-relevant
+    does this slot fall back to the classic Top gainers/losers post below."""
     if not cfg.binance_square_api_key and not cfg.dry_run:
         return "skipped: BINANCE_SQUARE_OPENAPI_KEY not set"
+
+    trending_note = _try_trending_topic(
+        cfg, telegram, square_api_key=cfg.binance_square_api_key, use_extension=True, account_label=""
+    )
+    if trending_note is not None:
+        return trending_note
+
     api_key = cfg.gemini_api_key if cfg.hot_movers_text_provider == "gemini" else cfg.openai_api_key
     if not api_key:
         return f"skipped: no API key for hot_movers_text_provider={cfg.hot_movers_text_provider}"
@@ -177,7 +293,7 @@ def run_hot_movers(cfg: ContentSettings, telegram=None) -> str:
         movers, provider=cfg.hot_movers_text_provider, api_key=api_key,
         model=cfg.hot_movers_text_model, language=cfg.content_language,
     )
-    post_text = f"{post.title}\n\n{post.body}"
+    post_text = _with_trending_hashtags(f"{post.title}\n\n{post.body}")
 
     if cfg.dry_run:
         return f"[DRY RUN] {post.title}"
@@ -197,13 +313,23 @@ def run_hot_movers(cfg: ContentSettings, telegram=None) -> str:
 
 
 def run_hot_movers_acc2(cfg: ContentSettings, telegram=None) -> str:
-    """Same content as run_hot_movers (a fresh Top gainers/losers snapshot generated at
-    call time — NOT the same post mirrored from the primary account's own schedule,
-    since the two run on independent intervals and would drift apart) but published
-    to the SECOND Square account only, via the API (no Chrome-extension card — that
-    path is tied to whichever account is logged into the local Chrome)."""
+    """Same fallback content as run_hot_movers (a fresh Top gainers/losers snapshot
+    generated at call time — NOT the same post mirrored from the primary account's own
+    schedule, since the two run on independent intervals and would drift apart) but
+    published to the SECOND Square account only, via the API (no Chrome-extension card
+    — that path is tied to whichever account is logged into the local Chrome). Also
+    tries a fresh trending-topic post first, same as run_hot_movers, sharing the same
+    per-hashtag dedupe so the two accounts never cover the same trending topic twice."""
     if not cfg.binance_square_api_key_2 and not cfg.dry_run:
         return "skipped: BINANCE_SQUARE_OPENAPI_KEY_2 not set"
+
+    trending_note = _try_trending_topic(
+        cfg, telegram, square_api_key=cfg.binance_square_api_key_2, use_extension=False, account_label=" (acc2)",
+        attach_image=False, include_stocks=True, fallback_cashtags=["$BTC", "$ETH"],
+    )
+    if trending_note is not None:
+        return trending_note
+
     api_key = cfg.gemini_api_key if cfg.hot_movers_text_provider == "gemini" else cfg.openai_api_key
     if not api_key:
         return f"skipped: no API key for hot_movers_text_provider={cfg.hot_movers_text_provider}"
@@ -216,7 +342,7 @@ def run_hot_movers_acc2(cfg: ContentSettings, telegram=None) -> str:
         movers, provider=cfg.hot_movers_text_provider, api_key=api_key,
         model=cfg.hot_movers_text_model, language=cfg.content_language,
     )
-    post_text = f"{post.title}\n\n{post.body}"
+    post_text = _with_trending_hashtags(f"{post.title}\n\n{post.body}")
 
     if cfg.dry_run:
         return f"[DRY RUN] (acc2) {post.title}"
@@ -238,20 +364,20 @@ def run_hot_movers_acc2(cfg: ContentSettings, telegram=None) -> str:
 
 
 # ------------------------------------------------------------- signals-auto
-def _load_dedupe() -> dict[str, str]:
+def _load_dedupe(path: Path = DEDUPE_FILE) -> dict[str, str]:
     import json
-    if not DEDUPE_FILE.exists():
+    if not path.exists():
         return {}
     try:
-        return json.loads(DEDUPE_FILE.read_text())
+        return json.loads(path.read_text())
     except (ValueError, OSError):
         return {}
 
 
-def _save_dedupe(state: dict[str, str]) -> None:
+def _save_dedupe(state: dict[str, str], path: Path = DEDUPE_FILE) -> None:
     import json
-    DEDUPE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    DEDUPE_FILE.write_text(json.dumps(state, indent=2))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, indent=2))
 
 
 def _recently_posted(symbol: str, state: dict[str, str], hours: int) -> bool:
@@ -266,37 +392,67 @@ def _recently_posted(symbol: str, state: dict[str, str], hours: int) -> bool:
     return datetime.now(timezone.utc) - posted_at < timedelta(hours=hours)
 
 
-def _post_to_square(key: str, label: str, post_text: str, chart_path, post, kind: str) -> tuple[bool, Optional[str], str]:
+def _post_to_square(key: str, label: str, post_text: str, image_paths: list, post, kind: str) -> tuple[bool, Optional[str], str]:
     """Post to one Binance Square account. Never raises — returns
     (ok, share_link_or_None, one_line_note) for the caller to fold in."""
     client = BinanceSquareClient(key)
     try:
         result = (
-            client.post_images(text=post_text, image_paths=[str(chart_path)])
-            if chart_path else client.post_text(text=post_text)
+            client.post_images(text=post_text, image_paths=[str(p) for p in image_paths])
+            if image_paths else client.post_text(text=post_text)
         )
         record_published_post(
             post_id=result.id, share_link=result.share_link, title=post.title,
-            source_url=f"signals-auto-{kind}-{label}", had_cover_image=chart_path is not None,
+            source_url=f"signals-auto-{kind}-{label}", had_cover_image=bool(image_paths),
         )
         return True, result.share_link, f"{label}: posted id={result.id} link={result.share_link}"
     except BinanceSquareError as exc:
         return False, None, f"{label}: post failed: {exc}"
 
 
-def _finalize_and_post(cfg: ContentSettings, post, make_chart, kind: str, chosen: str, telegram) -> str:
+def _make_pnl_card(cfg: ContentSettings, symbol: str, direction: str, entry_price: float) -> Optional[Path]:
+    """Illustrative PnL card for acc1 only — see pnl_card.py's own module docstring for
+    why the numbers are simulated and why the on-image disclosure banner is mandatory.
+    Requires PNL_CARD_ENABLED plus a referral code + display name in .env; a photo is
+    optional (pnl_card.py generates a background/avatar when none is set). Silently
+    skipped (never blocks the real post) if required config is missing or rendering
+    fails for any reason."""
+    if not (cfg.pnl_card_enabled and cfg.pnl_card_referral_code and cfg.pnl_card_display_name):
+        return None
+    try:
+        from .pnl_card import generate_pnl_card
+        out_path = IMAGES_DIR / f"{uuid4().hex}_pnl.png"
+        result = generate_pnl_card(
+            photo_path=cfg.pnl_card_photo_path or None, display_name=cfg.pnl_card_display_name,
+            referral_code=cfg.pnl_card_referral_code, symbol=symbol, direction=direction,
+            entry_price=entry_price, out_path=out_path, qr_url=cfg.pnl_card_qr_url or None,
+            language=cfg.content_language, leverage=cfg.pnl_card_leverage, margin_usdt=cfg.pnl_card_margin_usdt,
+        )
+        return result.path
+    except Exception:
+        log.warning("PnL card render failed — posting without it", exc_info=True)
+        return None
+
+
+def _finalize_and_post(
+    cfg: ContentSettings, post, make_chart, kind: str, chosen: str, telegram,
+    *, direction: Optional[str] = None, entry_price: Optional[float] = None,
+) -> str:
     """Shared tail for both the scheduled signals-auto scan and an instant watchlist
     post: render the chart, publish (to the primary account, and to the second one too
     if BINANCE_SQUARE_OPENAPI_KEY_2 is set — signals_auto is the only pipeline mirrored),
     dedupe, log, notify. `dedupe` is re-read/written here (not passed in) so a scheduled
     pass and a watchlist-triggered post can never race past the same symbol's dedupe
-    window against a stale in-memory copy."""
+    window against a stale in-memory copy.
+
+    `direction`/`entry_price` (only set for kind="signal") drive the optional acc1-only
+    PnL card — a SECOND image appended after the technical chart, acc2 never gets it."""
     from datetime import datetime, timezone
 
     # Both "signal" and "market-read" posts are fully self-contained in post.body
     # (header/levels/reason baked in by signal_writer.py) — post.title is for
     # internal logs/notifications only, never part of the posted text.
-    post_text = post.body
+    post_text = _with_trending_hashtags(post.body)
 
     if cfg.dry_run:
         accounts = "acc1+acc2" if cfg.binance_square_api_key_2 else "acc1"
@@ -308,9 +464,16 @@ def _finalize_and_post(cfg: ContentSettings, post, make_chart, kind: str, chosen
     except Exception as exc:
         log.warning("chart render failed (%s) — posting without one", exc)
 
-    results = [_post_to_square(cfg.binance_square_api_key, "acc1", post_text, chart_path, post, kind)]
+    acc1_images = [chart_path] if chart_path else []
+    if kind == "signal" and direction and entry_price:
+        pnl_card_path = _make_pnl_card(cfg, chosen, direction, entry_price)
+        if pnl_card_path:
+            acc1_images.append(pnl_card_path)
+
+    results = [_post_to_square(cfg.binance_square_api_key, "acc1", post_text, acc1_images, post, kind)]
     if cfg.binance_square_api_key_2:
-        results.append(_post_to_square(cfg.binance_square_api_key_2, "acc2", post_text, chart_path, post, kind))
+        acc2_images = [chart_path] if chart_path else []
+        results.append(_post_to_square(cfg.binance_square_api_key_2, "acc2", post_text, acc2_images, post, kind))
     summary = "; ".join(note for _, _, note in results)
     ok = [(link, note) for posted, link, note in results if posted]
 
@@ -348,7 +511,10 @@ def post_signal_now(cfg: ContentSettings, signal, candles, telegram=None) -> str
         model=cfg.signal_text_model, language=cfg.content_language,
     )
     make_chart = lambda p: generate_signal_chart(signal, candles, p)  # noqa: E731
-    return _finalize_and_post(cfg, post, make_chart, "signal", signal.symbol, telegram)
+    return _finalize_and_post(
+        cfg, post, make_chart, "signal", signal.symbol, telegram,
+        direction=signal.direction, entry_price=signal.entry,
+    )
 
 
 def run_signals_auto(cfg: ContentSettings, telegram=None) -> str:
@@ -392,33 +558,12 @@ def run_signals_auto(cfg: ContentSettings, telegram=None) -> str:
         candles = candle_cache[symbol]
         post = generate_signal_post(signal, provider=provider, api_key=api_key, model=model, language=lang)
         make_chart = lambda p: generate_signal_chart(signal, candles, p)  # noqa: E731
-        return _finalize_and_post(cfg, post, make_chart, "signal", symbol, telegram)
+        return _finalize_and_post(
+            cfg, post, make_chart, "signal", symbol, telegram,
+            direction=signal.direction, entry_price=signal.entry,
+        )
 
-    # No entry qualifies this pass -> a short (~10-line) "market read" on the most
-    # actionable major instead, so a quiet pass still posts something. Same compact
-    # visual grammar as the entry-signal format, just Price/Resistance/Support instead
-    # of Entry/SL/TP (there is no trade).
-    mr_best = None  # (score, symbol, snap, candles)
-    for symbol in major_syms:
-        if _recently_posted(symbol, dedupe, cfg.signals_auto_dedupe_hours):
-            continue
-        candles = candle_cache.get(symbol)
-        if candles is None:
-            try:
-                candles = fetch_klines(symbol, interval=tf, limit=300)
-            except Exception as exc:
-                log.info("signals-auto: %s klines failed (%s)", symbol, exc)
-                continue
-        snap = market_snapshot(symbol, tf, candles)
-        if snap is None:
-            continue
-        score = -abs(snap.adx - 30)  # closest to the tradeable 25-35 ADX band
-        if mr_best is None or score > mr_best[0]:
-            mr_best = (score, symbol, snap, candles)
-    if mr_best is None:
-        return "no entry signal and every major posted recently — nothing to post"
-
-    _, symbol, snap, candles = mr_best
-    post = generate_market_read_post(snap, provider=provider, api_key=api_key, model=model, language=lang)
-    make_chart = lambda p: generate_market_chart(snap, candles, p)  # noqa: E731
-    return _finalize_and_post(cfg, post, make_chart, "market-read", symbol, telegram)
+    # No entry qualifies this pass -> post nothing (paused at the user's request: only
+    # post a real LONG/SHORT entry, never the old "market read" no-trade filler). The
+    # scan itself still runs on schedule so a real entry is still caught promptly.
+    return "no entry signal this pass — nothing to post (market-read fallback disabled)"

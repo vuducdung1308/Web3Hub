@@ -438,6 +438,10 @@ class Poller:
         )
 
     async def _hot_movers_loop(self) -> None:
+        """Each tick (HOT_MOVERS_INTERVAL_HOURS, default 4h) tries a fresh Square
+        trending-topic post first (run_hot_movers's own _try_trending_topic call) and
+        only falls back to a Top gainers/losers post when every trending candidate is
+        already posted-today or not crypto-relevant."""
         from .content.pipelines import run_hot_movers
         await self._persisted_loop(
             "hot_movers", max(60, self.content.hot_movers_interval_hours * 3600), 40,
@@ -446,9 +450,11 @@ class Poller:
 
     async def _hot_movers_acc2_loop(self) -> None:
         """Independent schedule for the second Square account — its own interval
-        (HOT_MOVERS_2_INTERVAL_HOURS), a fresh Top gainers/losers snapshot each time
-        (not a mirror of the primary account's post, since the two intervals drift
-        apart)."""
+        (HOT_MOVERS_2_INTERVAL_HOURS), same trending-topic-first / hot_movers-fallback
+        behavior as _hot_movers_loop, sharing the same per-hashtag dedupe so the two
+        accounts never cover the same trending topic twice. The hot_movers fallback
+        content itself is a fresh Top gainers/losers snapshot each time (not a mirror of
+        the primary account's post, since the two intervals drift apart)."""
         from .content.pipelines import run_hot_movers_acc2
         await self._persisted_loop(
             "hot_movers_acc2", max(60, self.content.hot_movers_2_interval_hours * 3600), 50,

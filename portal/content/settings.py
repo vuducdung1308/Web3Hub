@@ -74,6 +74,16 @@ class ContentSettings:
     hot_movers_2_enabled: bool
     hot_movers_2_interval_hours: int
 
+    # Trending-topics: NOT a separate schedule — run_hot_movers / run_hot_movers_acc2
+    # each try this FIRST on their own interval (writes a post ABOUT a Binance Square
+    # trending hashtag itself, see trending_hashtags.py / trending_topics_writer.py) and
+    # only fall back to a Top gainers/losers post when every candidate is already
+    # posted-today (shared dedupe across both accounts) or not crypto-relevant.
+    trending_topics_scan_limit: int
+    trending_topics_dedupe_hours: int
+    trending_topics_text_provider: str
+    trending_topics_text_model: str
+
     # Signals-auto pipeline (uses the same signal_engine as the rest of the portal)
     signals_auto_enabled: bool
     signals_auto_interval_minutes: int
@@ -84,6 +94,18 @@ class ContentSettings:
     signal_timeframe: str = "1h"
     signal_text_provider: str = "gemini"
     signal_text_model: str = "gemini-2.5-flash-lite"
+
+    # Illustrative PnL card (pnl_card.py) — acc1-only, appended as a SECOND image after
+    # the technical chart on real entry-signal posts. Off unless a real photo + referral
+    # code are configured. The numbers are simulated (see pnl_card.py's own docstring
+    # for why); the on-image "simulated" banner is mandatory and not configurable here.
+    pnl_card_enabled: bool = False
+    pnl_card_photo_path: str = ""
+    pnl_card_referral_code: str = ""
+    pnl_card_display_name: str = ""
+    pnl_card_leverage: int = 10
+    pnl_card_margin_usdt: float = 10.0
+    pnl_card_qr_url: str = ""
 
 
 def load_content_settings() -> ContentSettings:
@@ -119,8 +141,12 @@ def load_content_settings() -> ContentSettings:
         hot_movers_text_model=os.environ.get("HOT_MOVERS_TEXT_MODEL", "gemini-2.5-flash-lite"),
         hot_movers_2_enabled=_bool(os.environ.get("CONTENT_HOT_MOVERS_2_ENABLED"), default=True),
         hot_movers_2_interval_hours=int(os.environ.get("HOT_MOVERS_2_INTERVAL_HOURS", "6")),
+        trending_topics_scan_limit=int(os.environ.get("TRENDING_TOPICS_SCAN_LIMIT", "15")),
+        trending_topics_dedupe_hours=int(os.environ.get("TRENDING_TOPICS_DEDUPE_HOURS", "24")),
+        trending_topics_text_provider=os.environ.get("TRENDING_TOPICS_TEXT_PROVIDER", "gemini").strip().lower(),
+        trending_topics_text_model=os.environ.get("TRENDING_TOPICS_TEXT_MODEL", "gemini-2.5-flash-lite"),
         signals_auto_enabled=_bool(os.environ.get("CONTENT_SIGNALS_AUTO_ENABLED"), default=True),
-        signals_auto_interval_minutes=int(os.environ.get("SIGNALS_AUTO_INTERVAL_MINUTES", "30")),
+        signals_auto_interval_minutes=int(os.environ.get("SIGNALS_AUTO_INTERVAL_MINUTES", "60")),
         signals_auto_top_n=int(os.environ.get("SIGNALS_AUTO_TOP_N", "15")),
         signals_auto_min_volume_usd=float(os.environ.get("SIGNALS_AUTO_MIN_VOLUME_USD", "5000000")),
         signals_auto_dedupe_hours=int(os.environ.get("SIGNALS_AUTO_DEDUPE_HOURS", "4")),
@@ -130,4 +156,11 @@ def load_content_settings() -> ContentSettings:
         signal_timeframe=os.environ.get("SIGNAL_TIMEFRAME", "1h"),
         signal_text_provider=os.environ.get("SIGNAL_TEXT_PROVIDER", "gemini").strip().lower(),
         signal_text_model=os.environ.get("SIGNAL_TEXT_MODEL", "gemini-2.5-flash-lite"),
+        pnl_card_enabled=_bool(os.environ.get("PNL_CARD_ENABLED"), default=False),
+        pnl_card_photo_path=os.environ.get("PNL_CARD_PHOTO_PATH", ""),
+        pnl_card_referral_code=os.environ.get("PNL_CARD_REFERRAL_CODE", ""),
+        pnl_card_display_name=os.environ.get("PNL_CARD_DISPLAY_NAME", ""),
+        pnl_card_leverage=int(os.environ.get("PNL_CARD_LEVERAGE", "10")),
+        pnl_card_margin_usdt=float(os.environ.get("PNL_CARD_MARGIN_USDT", "10")),
+        pnl_card_qr_url=os.environ.get("PNL_CARD_QR_URL", ""),
     )

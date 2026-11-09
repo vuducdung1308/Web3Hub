@@ -13,6 +13,7 @@ from pathlib import Path
 DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "content"
 STATE_FILE = DATA_DIR / "posted_urls.json"
 PUBLISHED_LOG_FILE = DATA_DIR / "published_posts.json"
+ROTATION_FILE = DATA_DIR / "rotation_state.json"
 
 
 def load_posted_urls() -> set[str]:
@@ -57,3 +58,23 @@ def record_published_post(
     )
     PUBLISHED_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     PUBLISHED_LOG_FILE.write_text(json.dumps(records, indent=2, ensure_ascii=False))
+
+
+def next_rotation_index(name: str, modulo: int) -> int:
+    """Persisted round-robin counter, keyed by `name` — e.g. rotating which currently-hot
+    coin gets a $CASHTAG on each news post, so consecutive posts don't all tag the same
+    top mover. Returns a value in [0, modulo) and advances the stored counter for next
+    time; survives portal restarts since it's on disk, not in-process state."""
+    if modulo <= 0:
+        return 0
+    state = {}
+    if ROTATION_FILE.exists():
+        try:
+            state = json.loads(ROTATION_FILE.read_text())
+        except (ValueError, OSError):
+            state = {}
+    idx = state.get(name, 0) % modulo
+    state[name] = (idx + 1) % modulo
+    ROTATION_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ROTATION_FILE.write_text(json.dumps(state, indent=2))
+    return idx
