@@ -14,10 +14,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -77,10 +79,10 @@ def _service_status(m: Dict[str, Any]) -> Dict[str, Any]:
         try:
             r = requests.get(url, timeout=2)
             info["status"] = "up" if r.ok else "down"
-            info["details"].append(f"health {r.status_code}")
+            info["details"].append(f"health: {r.status_code}")
         except requests.RequestException:
             info["status"] = "down"
-            info["details"].append("health check failed")
+            info["details"].append("health: no response")
     label = (m.get("start") or {}).get("launchd")
     if label:
         info["details"].append(f"launchd: {_launchd_state(label)}")
@@ -90,14 +92,10 @@ def _service_status(m: Dict[str, Any]) -> Dict[str, Any]:
 def _job_status(m: Dict[str, Any]) -> Dict[str, Any]:
     info: Dict[str, Any] = {"status": "idle", "details": [], "runnable": True}
     base: Path = m["_dir"]
-    for rel in m.get("outputs", []):
-        p = base / rel
-        info["details"].append(f"{rel}: {_fmt_ts(p.stat().st_mtime)} ({p.stat().st_size // 1024} KB)"
-                               if p.exists() else f"{rel}: not built yet")
     missing = [r for r in m.get("requires", []) if importlib.util.find_spec(r) is None]
     if missing:
         info["status"] = "needs setup"
-        info["details"].append("missing python packages: " + ", ".join(missing))
+        info["details"].append("missing packages: " + ", ".join(missing))
         info["runnable"] = False
     with _runs_lock:
         run = _runs.get(m["id"])
@@ -105,7 +103,7 @@ def _job_status(m: Dict[str, Any]) -> Dict[str, Any]:
         if run.get("running"):
             info["status"] = "running"
         else:
-            info["details"].append(f"last run {run['finished']}: exit {run['exit']}")
+            info["details"].append(f"last run: exit {run['exit']} at {run['finished']}")
             if run["exit"] != 0 and info["status"] == "idle":
                 info["status"] = "last run failed"
         info["last_output"] = run.get("tail", "")
@@ -118,7 +116,7 @@ def _extension_status(m: Dict[str, Any]) -> Dict[str, Any]:
     vf = m.get("version_file")
     if vf:
         try:
-            info["details"].append("version " + str(json.loads((base / vf).read_text())["version"]))
+            info["details"].append("version: " + str(json.loads((base / vf).read_text())["version"]))
         except (OSError, ValueError, KeyError):
             pass
     path = (m.get("install") or {}).get("path")
@@ -127,18 +125,105 @@ def _extension_status(m: Dict[str, Any]) -> Dict[str, Any]:
     return info
 
 
+def _ago(ts: float) -> str:
+    sec = max(0, int(time.time() - ts))
+    if sec < 90:
+        return "just now"
+    if sec < 5400:
+        return f"{sec // 60} min ago"
+    if sec < 172800:
+        return f"{sec // 3600} h ago"
+    return f"{sec // 86400} d ago"
+
+
+def _in(ts: float) -> str:
+    sec = int(ts - time.time())
+    if sec <= 90:
+        return "any moment"
+    if sec < 5400:
+        return f"in {sec // 60} min"
+    return f"in {sec // 3600} h {(sec % 3600) // 60:02d} min"
+
+
+def _iso_ts(value: str) -> float:
+    return datetime.fromisoformat(value).astimezone(timezone.utc).timestamp()
+
+
+def _portal_metrics(m: Dict[str, Any]) -> Dict[str, Any]:
+    """Real numbers from this portal's own data files — never raises."""
+    metrics: List[Dict[str, str]] = []
+    extra: Dict[str, Any] = {}
+    base: Path = m["_dir"]
+    try:
+        posts = json.loads((base / "data/content/published_posts.json").read_text())
+        now = time.time()
+        recent = [p for p in posts if now - _iso_ts(p["posted_at"]) < 86400]
+        acc2 = sum(1 for p in recent if "acc2" in p.get("source_url", ""))
+        extra["posts_24h"] = len(recent)
+        metrics.append({"label": "Square posts, last 24h", "value": f"{len(recent)}  (acc1 {len(recent) - acc2} · acc2 {acc2})"})
+        if posts:
+            last = max(posts, key=lambda p: p["posted_at"])
+            metrics.append({"label": "Last post", "value": f"{_ago(_iso_ts(last['posted_at']))} — {last.get('title', '')[:48]}"})
+    except Exception:
+        metrics.append({"label": "Square posts", "value": "unavailable"})
+    try:
+        from .content.schedule_state import get_last_run
+        from .content.settings import load_content_settings
+        cfg = load_content_settings()
+        for name, interval in (("hot_movers", cfg.hot_movers_interval_hours * 3600),
+                               ("hot_movers_acc2", cfg.hot_movers_2_interval_hours * 3600),
+                               ("signals_auto", cfg.signals_auto_interval_minutes * 60)):
+            last = get_last_run(name)
+            if last:
+                metrics.append({"label": f"Next {name.replace('_', ' ')}", "value": _in(last + interval)})
+        metrics.append({"label": "Mode", "value": f"trade {os.environ.get('TRADE_MODE', '?')} · content {'dry-run' if cfg.dry_run else 'LIVE'}"})
+    except Exception:
+        pass
+    try:
+        con = sqlite3.connect(f"file:{base / 'data/portal.db'}?mode=ro", uri=True, timeout=2)
+        n7, last = con.execute(
+            "select count(*), max(ts) from signal_event where kind='entry' and ts > datetime('now','-7 day')").fetchone()
+        con.close()
+        metrics.append({"label": "Entry signals, 7 days", "value": f"{n7}" + (f"  (last {_ago(_iso_ts(last))})" if last else "")})
+    except Exception:
+        pass
+    return {"metrics": metrics, **extra}
+
+
+def _job_metrics(m: Dict[str, Any]) -> List[Dict[str, str]]:
+    base: Path = m["_dir"]
+    out: List[Dict[str, str]] = []
+    for label, key in (("Input", "inputs"), ("Output", "outputs")):
+        for rel in m.get(key, []):
+            p = base / rel
+            out.append({"label": label, "value": f"{rel} — {_ago(p.stat().st_mtime)} ({p.stat().st_size // 1024} KB)"
+                        if p.exists() else f"{rel} — missing"})
+    return out
+
+
 def _describe(m: Dict[str, Any]) -> Dict[str, Any]:
     kind = m.get("kind")
     status = {"service": _service_status, "job": _job_status, "extension": _extension_status}.get(
         kind, lambda _m: {"status": "invalid", "details": []})(m)
-    return {"id": m["id"], "name": m.get("name", m["id"]), "kind": kind,
-            "description": m.get("description", ""), **status}
+    card = {"id": m["id"], "name": m.get("name", m["id"]), "kind": kind,
+            "description": m.get("description", ""), "metrics": [], **status}
+    if m["id"] == "portal":
+        card.update(_portal_metrics(m))
+    elif kind == "job":
+        card["metrics"] = _job_metrics(m)
+    return card
 
 
 @router.get("/modules")
 def list_modules() -> Dict[str, Any]:
-    return {"modules_dir": str(MODULES_DIR) if MODULES_DIR else None,
-            "modules": [_describe(m) for m in _read_manifests()]}
+    cards = [_describe(m) for m in _read_manifests()]
+    bad = {"down", "last run failed", "invalid", "needs setup"}
+    return {"modules_dir": str(MODULES_DIR) if MODULES_DIR else None, "modules": cards,
+            "summary": {"modules": len(cards),
+                        "attention": sum(1 for c in cards if c["status"] in bad),
+                        "services_up": sum(1 for c in cards if c["kind"] == "service" and c["status"] == "up"),
+                        "services": sum(1 for c in cards if c["kind"] == "service"),
+                        "posts_24h": next((c.get("posts_24h") for c in cards if c["id"] == "portal"), None)}}
 
 
 def _run_job(m: Dict[str, Any]) -> None:
