@@ -18,3 +18,4 @@ bot/output/signals/*
 bot/logs/
 
 .DS_Store
+data/content/assets/

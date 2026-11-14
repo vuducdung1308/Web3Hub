@@ -19,6 +19,7 @@ from . import bot_bridge as bb
 from .backfill import parse_signals_dir
 from .bot_health import bot_health
 from .chartlab import analyze_chart
+from .hub import router as hub_router
 from .market import klines_raw, symbol_exists
 from .poller import Hub, Poller
 from .settings import bot_watchlist, load_portal_settings
@@ -111,6 +112,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Binance Agent OS Signal Portal", version="1.0", lifespan=lifespan)
+app.include_router(hub_router)
 
 
 # ----------------------------- models -----------------------------
@@ -461,6 +463,11 @@ app.mount("/static", StaticFiles(directory=str(settings.static_dir)), name="stat
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(str(settings.static_dir / "index.html"))
+
+
+@app.get("/hub")
+async def hub_page() -> FileResponse:
+    return FileResponse(str(settings.static_dir / "hub.html"))
 
 
 @app.get("/favicon.ico")

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Web3Hub</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <style>
+    .hub-wrap { max-width: 1100px; margin: 0 auto; padding: 20px 16px 40px; }
+    .hub-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+    .card h2 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+    .kind { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; }
+    .desc { color: var(--muted); }
+    .status { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+    .pip { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+    .pip.ok { background: var(--good); } .pip.bad { background: var(--bad); } .pip.warn { background: var(--warn); }
+    .details { margin: 0; padding-left: 16px; color: var(--muted); font-size: 12px; word-break: break-all; }
+    .out { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font: 11px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; max-height: 120px; overflow: auto; }
+    .actions { display: flex; gap: 8px; align-items: center; }
+    .actions a, .actions button { color: var(--text); text-decoration: none; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 4px 12px; cursor: pointer; font: inherit; }
+    .actions button:disabled { opacity: .5; cursor: default; }
+    .msg { color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Web3Hub</h1>
+    <span class="meta" id="dir">–</span>
+    <span class="spacer"></span>
+    <a class="hub-link" href="/">← Signal Portal</a>
+  </header>
+  <div class="hub-wrap">
+    <div id="grid" class="hub-grid"></div>
+    <p class="msg" id="empty" hidden>No modules found. Each tool needs a <code>modules/&lt;id&gt;/module.json</code>.</p>
+  </div>
+  <script>
+    const grid = document.getElementById('grid');
+    const GOOD = ['up', 'idle', 'running', 'runs in chrome'];
+    const BAD = ['down', 'last run failed', 'invalid'];
+
+    function el(tag, cls, text) {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text !== undefined) e.textContent = text;
+      return e;
+    }
+
+    function card(m) {
+      const c = el('div', 'card');
+      const h = el('h2', null, m.name);
+      h.append(el('span', 'kind', m.kind));
+      c.append(h, el('div', 'desc', m.description));
+      const st = el('div', 'status');
+      const s = (m.status || '').toLowerCase();
+      st.append(el('span', 'pip ' + (GOOD.includes(s) ? 'ok' : BAD.includes(s) ? 'bad' : 'warn')), document.createTextNode(m.status));
+      c.append(st);
+      if (m.details && m.details.length) {
+        const ul = el('ul', 'details');
+        m.details.forEach(d => ul.append(el('li', null, d)));
+        c.append(ul);
+      }
+      if (m.last_output) c.append(el('div', 'out', m.last_output));
+      const actions = el('div', 'actions');
+      if (m.kind === 'job') {
+        const b = el('button', null, m.status === 'running' ? 'Running…' : 'Run');
+        b.disabled = m.status === 'running' || m.status === 'needs setup';
+        const msg = el('span', 'msg');
+        b.onclick = async () => {
+          b.disabled = true;
+          const r = await fetch('/api/hub/modules/' + encodeURIComponent(m.id) + '/run', { method: 'POST', headers: { 'X-Hub-Action': 'run' } });
+          if (!r.ok) { msg.textContent = (await r.json().catch(() => ({}))).detail || 'failed'; b.disabled = false; return; }
+          setTimeout(load, 800);
+        };
+        actions.append(b, msg);
+      }
+      if (m.kind === 'service' && m.id === 'portal') actions.append(Object.assign(el('a', null, 'Open'), { href: '/' }));
+      c.append(actions);
+      return c;
+    }
+
+    async function load() {
+      try {
+        const d = await (await fetch('/api/hub/modules')).json();
+        document.getElementById('dir').textContent = d.modules_dir || 'no modules folder';
+        grid.replaceChildren(...d.modules.map(card));
+        document.getElementById('empty').hidden = d.modules.length > 0;
+      } catch (e) { document.getElementById('dir').textContent = 'portal unreachable'; }
+    }
+    load();
+    setInterval(load, 10000);
+  </script>
+</body>
+</html>
