@@ -30,8 +30,17 @@ def stat(stats: List[str], key: str) -> str:
     return ""
 
 
-def ranking(profiles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """SMFs ordered by how many scanned profiles list them (then alphabetically)."""
+def ratio(followers: Any, following: Any) -> Any:
+    """followers / following, or None when either is unknown / following is 0."""
+    if isinstance(followers, int) and isinstance(following, int) and following > 0:
+        return round(followers / following, 1)
+    return None
+
+
+def ranking(profiles: List[Dict[str, Any]], counts: Dict[str, Dict[str, int]] | None = None) -> List[Dict[str, Any]]:
+    """SMFs ordered by how many scanned profiles list them (then alphabetically).
+    `counts` maps handle(lowercase) -> {followers, following}."""
+    counts = counts or {}
     sources: Dict[str, List[str]] = defaultdict(list)
     names: Dict[str, str] = {}
     for p in profiles:
@@ -39,8 +48,12 @@ def ranking(profiles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             sources[x["handle"]].append(p["handle"])
             names[x["handle"]] = x.get("name", "")
     direct = {x["handle"] for x in profiles[0]["list"]} if profiles else set()
-    rows = [{"handle": h, "name": names[h], "count": len(s), "direct": h in direct, "sources": s}
-            for h, s in sources.items()]
+    rows = []
+    for h, s in sources.items():
+        c = counts.get(h.lower(), {})
+        rows.append({"handle": h, "name": names[h], "count": len(s), "direct": h in direct, "sources": s,
+                     "followers": c.get("followers"), "following": c.get("following"),
+                     "ratio": ratio(c.get("followers"), c.get("following"))})
     rows.sort(key=lambda r: (-r["count"], r["handle"].lower()))
     return rows
 
@@ -65,17 +78,21 @@ def _link(ws, row: int, col: int, handle: str) -> None:
     c.style = "Hyperlink"
 
 
-def build_workbook(profiles: List[Dict[str, Any]], dst: Path) -> Path:
+def build_workbook(profiles: List[Dict[str, Any]], dst: Path, counts: Dict[str, Dict[str, int]] | None = None) -> Path:
+    counts = counts or {}
     wb = Workbook()
 
     ws = wb.active
     ws.title = "Tổng quan"
-    _header(ws, ["Tầng", "Handle", "Total Smart Followers", "Số SMF hiển thị", "Thống kê Kaito", "Link"])
+    _header(ws, ["Tầng", "Handle", "Total Smart Followers", "Số SMF hiển thị", "Following", "Followers", "Ratio",
+                 "Thống kê Kaito", "Link"])
     for p in profiles:
         total = stat(p["stats"], "Total Smart").replace(",", "")
+        c = counts.get(p["handle"].lower(), {})
         ws.append([p["depth"], p["handle"], int(total) if total.isdigit() else total, len(p["list"]),
+                   c.get("following"), c.get("followers"), ratio(c.get("followers"), c.get("following")),
                    " | ".join(p["stats"]), f"https://x.com/{p['handle']}"])
-        _link(ws, ws.max_row, 6, p["handle"])
+        _link(ws, ws.max_row, 9, p["handle"])
     _autosize(ws, 70)
 
     ws = wb.create_sheet("Chi tiết")
@@ -89,12 +106,12 @@ def build_workbook(profiles: List[Dict[str, Any]], dst: Path) -> Path:
     _autosize(ws)
 
     ws = wb.create_sheet("Xếp hạng")
-    _header(ws, ["Hạng", "SMF handle", "SMF tên", "Số lần xuất hiện", "Là SMF trực tiếp của nguồn?",
-                 "Xuất hiện trong danh sách của", "Link"])
-    for rank, r in enumerate(ranking(profiles), 1):
-        ws.append([rank, r["handle"], r["name"], r["count"], "Có" if r["direct"] else "",
-                   ", ".join(r["sources"]), f"https://x.com/{r['handle']}"])
-        _link(ws, ws.max_row, 7, r["handle"])
+    _header(ws, ["Hạng", "SMF handle", "SMF tên", "Following", "Followers", "Ratio", "Số lần xuất hiện",
+                 "Là SMF trực tiếp của nguồn?", "Xuất hiện trong danh sách của", "Link"])
+    for rank, r in enumerate(ranking(profiles, counts), 1):
+        ws.append([rank, r["handle"], r["name"], r["following"], r["followers"], r["ratio"], r["count"],
+                   "Có" if r["direct"] else "", ", ".join(r["sources"]), f"https://x.com/{r['handle']}"])
+        _link(ws, ws.max_row, 10, r["handle"])
     ws.auto_filter.ref = ws.dimensions
     _autosize(ws, 80)
 
@@ -107,5 +124,5 @@ if __name__ == "__main__":
     src = Path(sys.argv[1])
     job = json.loads(src.read_text(encoding="utf-8"))
     out = Path(sys.argv[2]) if len(sys.argv) > 2 else src.with_suffix(".xlsx")
-    build_workbook(job["profiles"], out)
+    build_workbook(job["profiles"], out, job.get("counts"))
     print(f"Saved {out}: {len(job['profiles'])} profiles")

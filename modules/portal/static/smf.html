@@ -43,6 +43,12 @@
     td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
     td a { color: var(--info); text-decoration: none; } td a:hover { text-decoration: underline; }
     td.n { font-variant-numeric: tabular-nums; text-align: right; width: 60px; } th.n { text-align: right; }
+    th.sort { cursor: pointer; user-select: none; } th.sort:hover { color: var(--text); } th.sort.on { color: var(--tool); }
+    .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; color: var(--muted); font-size: 12px; }
+    .toolbar input { width: 70px; padding: 6px 8px; }
+    .toolbar .btn { padding: 7px 14px; }
+    td.num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; } th.num { text-align: right; }
+    .dim { color: var(--muted); opacity: .6; }
     .tag { font-size: 10.5px; border: 1px solid rgba(52,211,153,.5); color: var(--tool); border-radius: 999px; padding: 0 7px; margin-left: 6px; }
     .src { color: var(--muted); font-size: 12px; }
     details.p { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; background: var(--panel-2); }
@@ -111,6 +117,13 @@
         <button class="tab on" data-t="rank">Ranking</button>
         <button class="tab" data-t="src">By source</button>
       </div>
+      <div class="toolbar" id="enrichBar">
+        <span>Following / followers are known only for profiles the scan opened.</span>
+        <span class="grow"></span>
+        <label style="display:flex;align-items:center;gap:6px;grid-auto-flow:column">Top <input id="enrichN" type="number" min="1" max="150" value="40" /></label>
+        <button class="btn ghost" id="enrich">Fetch missing counts</button>
+        <span id="enrichMsg"></span>
+      </div>
       <div id="rank"></div>
       <div id="src" hidden></div>
     </div>
@@ -139,13 +152,15 @@
       const r = await ext('smf-ping');
       const pill = $('extPill'), ok = !!(r && r.ok);
       pill.className = 'pill ' + (ok ? 'ok' : 'warn');
-      $('extText').textContent = ok ? 'extension connected · v' + r.version : 'extension not detected';
+      const old = ok && r.version !== '1.1.0';
+      pill.className = 'pill ' + (ok && !old ? 'ok' : 'warn');
+      $('extText').textContent = !ok ? 'extension not detected' : old ? 'extension v' + r.version + ' is outdated — reload it in chrome://extensions' : 'extension connected · v' + r.version;
       $('installBanner').hidden = ok;
       return ok;
     }
 
     // ---- API ----
-    let job = null, tab = 'rank', timer = null;
+    let job = null, tab = 'rank', timer = null, sortKey = 'count', sortDir = -1;
     async function api(path, opts) { const r = await fetch(path, opts); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.detail || r.status); return j; }
 
     $('start').onclick = async () => {
@@ -164,6 +179,16 @@
       await api('/api/hub/smf/jobs/' + job.id + '/stop', { method: 'POST', headers: { 'X-Hub-Action': 'smf-start' } }).catch(() => {});
       poll();
     };
+    $('enrich').onclick = async () => {
+      if (!job) return;
+      $('enrichMsg').textContent = '';
+      try {
+        await api('/api/hub/smf/jobs/' + job.id + '/enrich', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub-Action': 'smf-start' }, body: JSON.stringify({ top: +$('enrichN').value }) });
+      } catch (e) { $('enrichMsg').textContent = e.message; return; }
+      const r = await ext('smf-run', 4000);
+      if (!r || !r.ok) $('enrichMsg').textContent = 'The extension did not respond — reload it and this page.';
+      poll();
+    };
     document.querySelectorAll('.tab').forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
 
     // ---- render ----
@@ -176,10 +201,13 @@
       const [tone, label] = STATE[job.status] || ['warn', job.status];
       $('stPill').className = 'pill ' + tone; $('stText').textContent = label;
       const active = job.status === 'running' || job.status === 'stopping';
-      const n = job.profiles.length + job.failed.length;
-      $('stLine').textContent = '@' + job.root + ' · depth ' + job.depth + ' · ' + n + ' / ' + job.max_profiles + ' profiles'
-        + (job.current ? ' · now @' + job.current : '') + (job.failed.length ? ' · ' + job.failed.length + ' without widget' : '');
-      $('barFill').style.width = Math.min(100, Math.round(100 * n / job.max_profiles)) + '%';
+      const enriching = job.phase === 'enrich' && active;
+      const n = enriching ? job.enrich_done : job.profiles.length + job.failed.length;
+      const total = enriching ? job.enrich_queue.length : job.max_profiles;
+      $('stLine').textContent = '@' + job.root + ' · ' + (enriching ? 'fetching follower counts · ' + n + ' / ' + total
+        : 'depth ' + job.depth + ' · ' + n + ' / ' + total + ' profiles') + (job.current ? ' · now @' + job.current : '')
+        + (!enriching && job.failed.length ? ' · ' + job.failed.length + ' without widget' : '');
+      $('barFill').style.width = Math.min(100, Math.round(100 * n / Math.max(1, total))) + '%';
       $('stop').hidden = !active;
       $('dl').hidden = !job.profiles.length; $('dl').href = '/api/hub/smf/jobs/' + job.id + '/download.xlsx';
 
@@ -187,16 +215,35 @@
       $('resTitle').textContent = job.ranking.length + ' distinct Smart Followers across ' + job.profiles.length + ' profiles';
       const rank = $('rank'); rank.replaceChildren();
       const t = el('table'), hr = el('tr');
-      ['#', 'Smart Follower', 'Name', 'Seen in', 'Listed by'].forEach((h, i) => hr.append(el('th', i === 0 || i === 3 ? 'n' : '', h)));
+      const COLS = [['#', null, 'n'], ['Smart Follower', null, ''], ['Name', null, ''], ['Following', 'following', 'num'],
+                    ['Followers', 'followers', 'num'], ['Ratio', 'ratio', 'num'], ['Seen in', 'count', 'num'], ['Listed by', null, '']];
+      COLS.forEach(([label, key, cls]) => {
+        const th = el('th', (cls || '') + (key ? ' sort' + (sortKey === key ? ' on' : '') : ''), label + (sortKey === key ? (sortDir < 0 ? ' ↓' : ' ↑') : ''));
+        if (key) th.onclick = () => { sortDir = sortKey === key ? -sortDir : -1; sortKey = key; render(); };
+        hr.append(th);
+      });
       const th = el('thead'); th.append(hr); t.append(th);
+      const rows = job.ranking.slice().sort((a, b) => {
+        const av = a[sortKey], bv = b[sortKey];
+        if (av == null && bv == null) return 0; if (av == null) return 1; if (bv == null) return -1;
+        return (av - bv) * sortDir;
+      });
+      const fmt = v => v == null ? '–' : v.toLocaleString('en-US');
       const tb = el('tbody');
-      job.ranking.slice(0, 300).forEach((r, i) => {
+      rows.slice(0, 300).forEach((r, i) => {
         const tr = el('tr'); tr.append(el('td', 'n', String(i + 1)));
         const c = el('td'); c.append(xlink(r.handle)); if (r.direct) c.append(el('span', 'tag', 'direct')); tr.append(c);
-        tr.append(el('td', null, r.name), el('td', 'n', String(r.count)), el('td', 'src', r.sources.slice(0, 6).map(s => '@' + s).join(', ') + (r.sources.length > 6 ? ' …' : '')));
+        tr.append(el('td', null, r.name),
+          el('td', 'num' + (r.following == null ? ' dim' : ''), fmt(r.following)),
+          el('td', 'num' + (r.followers == null ? ' dim' : ''), fmt(r.followers)),
+          el('td', 'num' + (r.ratio == null ? ' dim' : ''), r.ratio == null ? '–' : r.ratio.toLocaleString('en-US')),
+          el('td', 'n', String(r.count)), el('td', 'src', r.sources.slice(0, 6).map(s => '@' + s).join(', ') + (r.sources.length > 6 ? ' …' : '')));
         tb.append(tr);
       });
       t.append(tb); rank.append(t);
+      const missing = job.ranking.filter(r => r.followers == null).length;
+      $('enrich').disabled = active || !missing;
+      $('enrichMsg').textContent = missing ? missing + ' SMFs without counts' : 'all counts known';
       const src = $('src'); src.replaceChildren();
       job.profiles.forEach(p => {
         const d = el('details', 'p'), s = el('summary'); s.append(xlink(p.handle), el('span', 'src', 'depth ' + p.depth + ' · ' + p.list.length + ' SMF · ' + p.stats.filter(x => /^Total/i.test(x)).join('')));

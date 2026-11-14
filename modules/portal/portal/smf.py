@@ -73,7 +73,7 @@ def _latest_from_disk() -> Optional[Dict[str, Any]]:
 def _view(job: Dict[str, Any]) -> Dict[str, Any]:
     ranking: List[Dict[str, Any]] = []
     if job["profiles"]:
-        ranking = _xlsx_module().ranking(job["profiles"])
+        ranking = _xlsx_module().ranking(job["profiles"], job.get("counts"))
     return {**{k: v for k, v in job.items() if k != "started_file"}, "ranking": ranking}
 
 
@@ -98,17 +98,23 @@ def start_job(body: JobIn, request: Request, x_hub_action: Optional[str] = Heade
         _job = {"id": uuid.uuid4().hex[:12], "root": root, "depth": body.depth, "max_profiles": body.max_profiles,
                 "status": "running", "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "started_file": time.strftime("%Y%m%d_%H%M%S"), "updated": time.time(),
-                "current": None, "profiles": [], "failed": [], "extension_seen": False}
+                "current": None, "profiles": [], "failed": [], "extension_seen": False,
+                "counts": {}, "phase": "scan", "enrich_queue": [], "enrich_done": 0}
         _save(_job)
         return {"id": _job["id"]}
 
 
 @router.get("/jobs/current")
 def current_job() -> Dict[str, Any]:
+    global _job
     with _lock:
-        job = _job or _latest_from_disk()
+        if _job is None:
+            _job = _latest_from_disk()  # adopt the last saved scan so it can be enriched / exported
+        job = _job
         if job is None:
             return {"job": None}
+        for k, v in (("counts", {}), ("phase", "scan"), ("enrich_queue", []), ("enrich_done", 0)):
+            job.setdefault(k, v)
         if job["status"] in ("running", "stopping") and time.time() - job["updated"] > 180:
             job["status"] = "stalled"
         return {"job": _view(job)}
@@ -121,6 +127,8 @@ class EventIn(BaseModel):
     ok: bool = True
     stats: List[str] = []
     list: List[Dict[str, str]] = []
+    followers: Optional[int] = Field(default=None, ge=0, le=10**10)
+    following: Optional[int] = Field(default=None, ge=0, le=10**10)
 
 
 @router.post("/jobs/{job_id}/events")
@@ -136,7 +144,14 @@ def job_event(job_id: str, ev: EventIn, request: Request,
         stop = job["status"] == "stopping"
         if ev.type == "current" and HANDLE_RE.match(ev.handle):
             job["current"] = ev.handle
+        elif ev.type == "counts" and HANDLE_RE.match(ev.handle):
+            job["enrich_done"] = job.get("enrich_done", 0) + 1
+            if ev.ok and ev.followers is not None and ev.following is not None:
+                job.setdefault("counts", {})[ev.handle.lower()] = {"followers": ev.followers, "following": ev.following}
+            _save(job)
         elif ev.type == "profile" and HANDLE_RE.match(ev.handle):
+            if ev.ok and ev.followers is not None and ev.following is not None:
+                job.setdefault("counts", {})[ev.handle.lower()] = {"followers": ev.followers, "following": ev.following}
             if ev.ok:
                 clean = [{"handle": x.get("handle", ""), "name": (x.get("name", "") or "")[:80]}
                          for x in ev.list[:MAX_LIST] if HANDLE_RE.match(x.get("handle", ""))]
@@ -148,8 +163,31 @@ def job_event(job_id: str, ev: EventIn, request: Request,
         elif ev.type in ("done", "stopped"):
             job["status"] = "done" if (ev.type == "done" and not stop) else "stopped"
             job["current"] = None
+            job["phase"] = "scan"
             _save(job)
         return {"stop": stop or job["status"] != "running"}
+
+
+class EnrichIn(BaseModel):
+    top: int = Field(default=40, ge=1, le=150)
+
+
+@router.post("/jobs/{job_id}/enrich")
+def enrich_job(job_id: str, body: EnrichIn, request: Request,
+               x_hub_action: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    """Queue the top-N ranked SMFs that have no follower/following counts yet."""
+    _guard(request, x_hub_action, "smf-start")
+    with _lock:
+        if not _job or _job["id"] != job_id:
+            raise HTTPException(404, "unknown job")
+        if _job["status"] in ("running", "stopping"):
+            raise HTTPException(409, "scan still running")
+        ranked = _xlsx_module().ranking(_job["profiles"], _job.get("counts"))
+        queue = [r["handle"] for r in ranked[: body.top] if r["followers"] is None]
+        if not queue:
+            raise HTTPException(409, "the top entries already have counts")
+        _job.update(status="running", phase="enrich", enrich_queue=queue, enrich_done=0, updated=time.time(), current=None)
+        return {"queued": len(queue)}
 
 
 @router.post("/jobs/{job_id}/stop")
@@ -170,8 +208,9 @@ def download(job_id: str) -> FileResponse:
         if not job or job["id"] != job_id or not job["profiles"]:
             raise HTTPException(404, "nothing to export")
         profiles = list(job["profiles"])
+        counts = dict(job.get("counts") or {})
         name = f"SMF_{job['root']}_{job['started_file']}.xlsx"
     assert DATA_DIR is not None
-    path = _xlsx_module().build_workbook(profiles, DATA_DIR / name)
+    path = _xlsx_module().build_workbook(profiles, DATA_DIR / name, counts)
     return FileResponse(str(path), filename=name,
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
