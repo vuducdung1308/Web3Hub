@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Binansquare Coin Card Poster",
+  "version": "1.0",
+  "description": "Local bridge only — posts to Binance Square with a coin price card on behalf of the Binansquare bot's background pipelines. Talks only to 127.0.0.1 and binance.com.",
+  "permissions": ["tabs", "scripting", "alarms"],
+  "host_permissions": [
+    "http://127.0.0.1:8765/*",
+    "https://www.binance.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}

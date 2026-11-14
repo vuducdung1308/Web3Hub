@@ -1,0 +1,18 @@
+# Portal only. The bot modules we import (src/price_data, src/signal_engine,
+# src/indicators, src/price_watch, src/order_flow, src/config) need just requests +
+# python-dotenv, both listed below.
+fastapi>=0.110,<0.116
+uvicorn[standard]>=0.27
+requests>=2.31
+python-dotenv>=1.0
+
+# portal/content/ — auto-content pipelines (news / hot movers / signals-auto) that
+# post to Binance Square. Only needed if CONTENT_ENABLED=1 in .env; consolidated
+# here from the standalone /Users/aaa/Binansquare scripts.
+openai>=1.40.0
+google-genai>=1.0.0
+Pillow>=10.4.0
+qrcode>=7.4
+feedparser>=6.0.10
+matplotlib>=3.9.0
+mplfinance>=0.12.10b0
