@@ -6,8 +6,9 @@
   <title>Web3Hub</title>
   <link rel="stylesheet" href="/static/style.css" />
   <style>
-    :root { --svc: #58a6ff; --job: #a78bfa; --ext: #f0b429; --radius: 14px; }
+    :root { --svc: #58a6ff; --job: #a78bfa; --ext: #f0b429; --tool: #34d399; --radius: 14px; }
     body { background: radial-gradient(1200px 500px at 20% -10%, rgba(110,123,255,.10), transparent 60%), var(--bg); min-height: 100vh; }
+    [hidden] { display: none !important; }
     .top { display: flex; align-items: center; gap: 14px; padding: 16px 28px; border-bottom: 1px solid var(--border); background: rgba(13,17,23,.8); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 5; }
     .logo { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: linear-gradient(135deg, #6e7bff, #a78bfa); box-shadow: 0 4px 16px rgba(110,123,255,.35); }
     .brand h1 { margin: 0; font-size: 17px; letter-spacing: .2px; }
@@ -37,7 +38,7 @@
     .card { --c: var(--svc); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; display: flex; flex-direction: column; gap: 14px; position: relative; overflow: hidden; transition: transform .15s, border-color .15s; }
     .card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--c); opacity: .85; }
     .card:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--c) 55%, var(--border)); }
-    .card.job { --c: var(--job); } .card.extension { --c: var(--ext); }
+    .card.job { --c: var(--job); } .card.extension { --c: var(--ext); } .card.tool { --c: var(--tool); } .card.tool .btn { color: #04130d; }
     .head { display: flex; align-items: center; gap: 12px; }
     .ico { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; background: color-mix(in srgb, var(--c) 16%, transparent); color: var(--c); flex: none; }
     .head h3 { margin: 0; font-size: 16px; }
@@ -78,10 +79,11 @@
     const ICONS = {
       service: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>',
       job: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l14 8-14 8z"/></svg>',
+      tool: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>',
       extension: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3h4v3a2 2 0 1 0 4 0v0h3v6h-3a2 2 0 1 0 0 4h3v5H4V3h6z"/></svg>'
     };
-    const TITLES = { service: 'Services', job: 'Jobs', extension: 'Browser extensions' };
-    const GOOD = ['up', 'idle', 'running', 'runs in chrome'];
+    const TITLES = { service: 'Services', tool: 'Tools', job: 'Jobs', extension: 'Browser extensions' };
+    const GOOD = ['up', 'idle', 'running', 'runs in chrome', 'ready'];
     const BAD = ['down', 'last run failed', 'invalid'];
     const tone = s => GOOD.includes(s.toLowerCase()) ? 'ok' : BAD.includes(s.toLowerCase()) ? 'bad' : 'warn';
 
@@ -118,6 +120,7 @@
         };
         foot.append(b, msg);
       }
+      if (m.ui) foot.append(Object.assign(el('a', 'btn', 'Open'), { href: m.ui }));
       if (m.id === 'portal') foot.append(Object.assign(el('a', 'btn ghost', 'Open Signal Portal'), { href: '/' }));
       if (foot.children.length) c.append(foot);
       return c;
@@ -138,7 +141,7 @@
           kpi(s.posts_24h ?? '–', 'Square posts, last 24h'),
           kpi(s.attention, 'Need attention'));
         const secs = [];
-        ['service', 'job', 'extension'].forEach(k => {
+        ['service', 'tool', 'job', 'extension'].forEach(k => {
           const ms = d.modules.filter(m => m.kind === k); if (!ms.length) return;
           const wrap = el('div'); const h = el('div', 'sec'); h.append(el('h2', null, TITLES[k]), el('span', null, String(ms.length)));
           const g = el('div', 'grid'); ms.forEach(m => g.append(card(m))); wrap.append(h, g); secs.push(wrap);

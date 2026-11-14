@@ -1,10 +1,11 @@
 {
   "id": "smf",
-  "name": "Lọc SMF",
-  "kind": "job",
-  "description": "Builds an Excel report from Kaito Smart Followers data (smf_raw.txt, collected with smf_console.js in the browser).",
-  "run": { "cmd": ["python3", "build_smf_xlsx.py"], "cwd": "." },
-  "requires": ["openpyxl"],
-  "inputs": ["smf_raw.txt"],
-  "outputs": ["SMF_DungMagicSquare.xlsx"]
+  "name": "SMF Scanner",
+  "kind": "tool",
+  "description": "Enter a source X handle and scan its Kaito Top Smart Followers (optionally one level deeper). A small Chrome extension reads the Kaito widget in your own browser; results land in the hub and export to Excel.",
+  "ui": "/smf",
+  "install": {
+    "chrome": "chrome://extensions → Developer mode → Load unpacked",
+    "path": "extension"
+  }
 }

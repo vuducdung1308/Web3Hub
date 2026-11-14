@@ -201,9 +201,31 @@ def _job_metrics(m: Dict[str, Any]) -> List[Dict[str, str]]:
     return out
 
 
+def _tool_status(m: Dict[str, Any]) -> Dict[str, Any]:
+    info: Dict[str, Any] = {"status": "ready", "details": []}
+    ext = (m.get("install") or {}).get("path")
+    if ext:
+        info["details"].append(f"extension: {m['_dir'] / ext}")
+    return info
+
+
+def _tool_metrics(m: Dict[str, Any]) -> List[Dict[str, str]]:
+    data = m["_dir"] / "data"
+    files = sorted(data.glob("job_*.json"), key=lambda p: p.stat().st_mtime) if data.is_dir() else []
+    if not files:
+        return [{"label": "Last scan", "value": "none yet"}]
+    try:
+        job = json.loads(files[-1].read_text(encoding="utf-8"))
+        return [{"label": "Last scan", "value": f"@{job['root']} — {_ago(files[-1].stat().st_mtime)}"},
+                {"label": "Profiles scanned", "value": str(len(job["profiles"]))}]
+    except (OSError, ValueError, KeyError):
+        return []
+
+
 def _describe(m: Dict[str, Any]) -> Dict[str, Any]:
     kind = m.get("kind")
-    status = {"service": _service_status, "job": _job_status, "extension": _extension_status}.get(
+    status = {"service": _service_status, "job": _job_status, "extension": _extension_status,
+              "tool": _tool_status}.get(
         kind, lambda _m: {"status": "invalid", "details": []})(m)
     card = {"id": m["id"], "name": m.get("name", m["id"]), "kind": kind,
             "description": m.get("description", ""), "metrics": [], **status}
@@ -211,6 +233,10 @@ def _describe(m: Dict[str, Any]) -> Dict[str, Any]:
         card.update(_portal_metrics(m))
     elif kind == "job":
         card["metrics"] = _job_metrics(m)
+    elif kind == "tool":
+        card["metrics"] = _tool_metrics(m)
+    if m.get("ui"):
+        card["ui"] = m["ui"]
     return card
 
 

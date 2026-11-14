@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SMF Scanner · Web3Hub</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <style>
+    :root { --tool: #34d399; --radius: 14px; }
+    body { background: radial-gradient(1200px 500px at 20% -10%, rgba(52,211,153,.08), transparent 60%), var(--bg); min-height: 100vh; }
+    [hidden] { display: none !important; }
+    .top { display: flex; align-items: center; gap: 14px; padding: 16px 28px; border-bottom: 1px solid var(--border); background: rgba(13,17,23,.8); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 5; }
+    .logo { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: linear-gradient(135deg, #10b981, #34d399); }
+    .brand h1 { margin: 0; font-size: 17px; } .brand small { color: var(--muted); font-size: 12px; }
+    .grow { flex: 1; }
+    .back { color: var(--text); text-decoration: none; border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; background: var(--panel); }
+    .back:hover { border-color: var(--accent); }
+    .wrap { max-width: 1100px; margin: 0 auto; padding: 28px; display: grid; gap: 18px; }
+    .panel { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; }
+    .panel h2 { margin: 0 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); }
+    .pill { display: inline-flex; align-items: center; gap: 7px; border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 600; border: 1px solid var(--border); background: var(--panel-2); }
+    .pip { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .ok .pip { background: var(--good); box-shadow: 0 0 0 3px rgba(63,185,80,.18); } .warn .pip { background: var(--warn); box-shadow: 0 0 0 3px rgba(210,153,34,.18); } .bad .pip { background: var(--bad); box-shadow: 0 0 0 3px rgba(248,81,73,.18); }
+    .pill.ok { color: var(--good); border-color: rgba(63,185,80,.35); } .pill.warn { color: var(--warn); border-color: rgba(210,153,34,.4); } .pill.bad { color: var(--bad); border-color: rgba(248,81,73,.4); }
+    .form { display: grid; grid-template-columns: 1fr 250px 130px auto; gap: 12px; align-items: end; }
+    label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
+    input, select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; font: inherit; font-size: 14px; }
+    input:focus, select:focus { outline: none; border-color: var(--tool); }
+    .btn { color: #04130d; background: var(--tool); border: 0; border-radius: 9px; padding: 11px 20px; font: inherit; font-weight: 700; cursor: pointer; text-decoration: none; display: inline-block; }
+    .btn:hover { filter: brightness(1.08); } .btn:disabled { opacity: .45; cursor: default; filter: none; }
+    .btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--border); font-weight: 500; }
+    .hint { color: var(--muted); font-size: 12px; margin-top: 10px; line-height: 1.5; }
+    .banner { border: 1px solid rgba(210,153,34,.45); background: rgba(210,153,34,.08); border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.6; }
+    .banner code { background: var(--bg); padding: 1px 6px; border-radius: 5px; font-size: 12px; user-select: all; }
+    .status { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .bar { height: 8px; background: var(--bg); border-radius: 999px; overflow: hidden; margin-top: 14px; border: 1px solid var(--border); }
+    .bar > i { display: block; height: 100%; background: var(--tool); width: 0; transition: width .4s; }
+    .tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+    .tab { background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 6px 14px; font: inherit; cursor: pointer; }
+    .tab.on { color: var(--text); border-color: var(--tool); background: rgba(52,211,153,.08); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { text-align: left; color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    td a { color: var(--info); text-decoration: none; } td a:hover { text-decoration: underline; }
+    td.n { font-variant-numeric: tabular-nums; text-align: right; width: 60px; } th.n { text-align: right; }
+    .tag { font-size: 10.5px; border: 1px solid rgba(52,211,153,.5); color: var(--tool); border-radius: 999px; padding: 0 7px; margin-left: 6px; }
+    .src { color: var(--muted); font-size: 12px; }
+    details.p { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; background: var(--panel-2); }
+    details.p > summary { cursor: pointer; padding: 10px 14px; display: flex; gap: 10px; align-items: center; }
+    details.p .list { padding: 0 14px 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip { background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; font-size: 12px; color: var(--text); text-decoration: none; }
+    .chip:hover { border-color: var(--tool); }
+    .empty { color: var(--muted); padding: 30px 0; text-align: center; }
+    .wrap > *, .form > *, label { min-width: 0; }
+    input, select { width: 100%; }
+    .panel { overflow-x: auto; }
+    @media (max-width: 760px) { .form { grid-template-columns: 1fr; } .wrap { padding: 16px; } .top { padding: 12px 16px; flex-wrap: wrap; } .brand small { display: none; } }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <div class="logo"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#04130d" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg></div>
+    <div class="brand"><h1>SMF Scanner</h1><small>Kaito Top Smart Followers of any X account</small></div>
+    <div class="grow"></div>
+    <span class="pill" id="extPill"><span class="pip"></span><span id="extText">checking extension…</span></span>
+    <a class="back" href="/hub">← Hub</a>
+  </div>
+
+  <div class="wrap">
+    <div class="banner" id="installBanner" hidden>
+      <b>Extension not detected.</b> Scans run in your own Chrome (it has your X login and the Kaito widget), through a small extension.<br>
+      1) Open <code>chrome://extensions</code> and turn on <b>Developer mode</b>.&nbsp; 2) Click <b>Load unpacked</b> and choose <code id="extPath">modules/smf/extension</code>.&nbsp; 3) Reload this page.
+    </div>
+
+    <div class="panel">
+      <h2>New scan</h2>
+      <div class="form">
+        <label>Source X handle
+          <input id="root" placeholder="DungMagicSquare  or  https://x.com/DungMagicSquare" autocomplete="off" spellcheck="false" />
+        </label>
+        <label>Depth
+          <select id="depth">
+            <option value="1">1 — SMFs of this account</option>
+            <option value="2">2 — plus each SMF's SMFs</option>
+            <option value="3">3 — three levels</option>
+          </select>
+        </label>
+        <label>Max profiles
+          <input id="max" type="number" min="1" max="200" value="30" />
+        </label>
+        <button class="btn" id="start">Scan</button>
+      </div>
+      <div class="hint" id="startMsg">Kaito only shows the top 15–20 Smart Followers per account. Depth 1 takes about 10 seconds; depth 2 opens one profile per SMF (roughly 6–8 s each). Keep Chrome open and stay logged in to X while it runs.</div>
+    </div>
+
+    <div class="panel" id="progress" hidden>
+      <h2>Scan</h2>
+      <div class="status">
+        <span class="pill" id="stPill"><span class="pip"></span><span id="stText">–</span></span>
+        <span id="stLine" class="src"></span>
+        <span class="grow"></span>
+        <button class="btn ghost" id="stop" hidden>Stop</button>
+        <a class="btn" id="dl" hidden>Download Excel</a>
+      </div>
+      <div class="bar"><i id="barFill"></i></div>
+    </div>
+
+    <div class="panel" id="results" hidden>
+      <h2 id="resTitle">Results</h2>
+      <div class="tabs">
+        <button class="tab on" data-t="rank">Ranking</button>
+        <button class="tab" data-t="src">By source</button>
+      </div>
+      <div id="rank"></div>
+      <div id="src" hidden></div>
+    </div>
+  </div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+    function xlink(h, cls) { const a = el('a', cls, '@' + h); a.href = 'https://x.com/' + h; a.target = '_blank'; a.rel = 'noopener'; return a; }
+
+    // ---- extension bridge (page -> content script -> extension) ----
+    const pending = new Map(); let seq = 0;
+    window.addEventListener('message', e => {
+      const d = e.data;
+      if (e.source !== window || !d || d.hubSmf !== 'reply') return;
+      const cb = pending.get(d.id); if (cb) { pending.delete(d.id); cb(d.res); }
+    });
+    function ext(type, ms = 1500) {
+      return new Promise(resolve => {
+        const id = ++seq; pending.set(id, resolve);
+        window.postMessage({ hubSmf: 'request', id, type }, window.location.origin);
+        setTimeout(() => { if (pending.delete(id)) resolve(null); }, ms);
+      });
+    }
+    async function checkExt() {
+      const r = await ext('smf-ping');
+      const pill = $('extPill'), ok = !!(r && r.ok);
+      pill.className = 'pill ' + (ok ? 'ok' : 'warn');
+      $('extText').textContent = ok ? 'extension connected · v' + r.version : 'extension not detected';
+      $('installBanner').hidden = ok;
+      return ok;
+    }
+
+    // ---- API ----
+    let job = null, tab = 'rank', timer = null;
+    async function api(path, opts) { const r = await fetch(path, opts); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.detail || r.status); return j; }
+
+    $('start').onclick = async () => {
+      $('startMsg').textContent = '';
+      if (!(await checkExt())) { $('startMsg').textContent = 'Install the extension first (see the yellow box above).'; return; }
+      try {
+        await api('/api/hub/smf/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub-Action': 'smf-start' },
+          body: JSON.stringify({ root: $('root').value, depth: +$('depth').value, max_profiles: +$('max').value }) });
+      } catch (e) { $('startMsg').textContent = 'Could not start: ' + e.message; return; }
+      const r = await ext('smf-run', 4000);
+      if (!r || !r.ok) $('startMsg').textContent = 'The extension did not respond — reload the extension and this page.';
+      poll();
+    };
+    $('stop').onclick = async () => {
+      if (!job) return;
+      await api('/api/hub/smf/jobs/' + job.id + '/stop', { method: 'POST', headers: { 'X-Hub-Action': 'smf-start' } }).catch(() => {});
+      poll();
+    };
+    document.querySelectorAll('.tab').forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
+
+    // ---- render ----
+    const STATE = { running: ['warn', 'Scanning'], stopping: ['warn', 'Stopping'], done: ['ok', 'Finished'], stopped: ['warn', 'Stopped'], stalled: ['bad', 'No activity — extension stopped?'] };
+    function render() {
+      document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.t === tab));
+      $('rank').hidden = tab !== 'rank'; $('src').hidden = tab !== 'src';
+      if (!job) return;
+      $('progress').hidden = false;
+      const [tone, label] = STATE[job.status] || ['warn', job.status];
+      $('stPill').className = 'pill ' + tone; $('stText').textContent = label;
+      const active = job.status === 'running' || job.status === 'stopping';
+      const n = job.profiles.length + job.failed.length;
+      $('stLine').textContent = '@' + job.root + ' · depth ' + job.depth + ' · ' + n + ' / ' + job.max_profiles + ' profiles'
+        + (job.current ? ' · now @' + job.current : '') + (job.failed.length ? ' · ' + job.failed.length + ' without widget' : '');
+      $('barFill').style.width = Math.min(100, Math.round(100 * n / job.max_profiles)) + '%';
+      $('stop').hidden = !active;
+      $('dl').hidden = !job.profiles.length; $('dl').href = '/api/hub/smf/jobs/' + job.id + '/download.xlsx';
+
+      $('results').hidden = !job.profiles.length;
+      $('resTitle').textContent = job.ranking.length + ' distinct Smart Followers across ' + job.profiles.length + ' profiles';
+      const rank = $('rank'); rank.replaceChildren();
+      const t = el('table'), hr = el('tr');
+      ['#', 'Smart Follower', 'Name', 'Seen in', 'Listed by'].forEach((h, i) => hr.append(el('th', i === 0 || i === 3 ? 'n' : '', h)));
+      const th = el('thead'); th.append(hr); t.append(th);
+      const tb = el('tbody');
+      job.ranking.slice(0, 300).forEach((r, i) => {
+        const tr = el('tr'); tr.append(el('td', 'n', String(i + 1)));
+        const c = el('td'); c.append(xlink(r.handle)); if (r.direct) c.append(el('span', 'tag', 'direct')); tr.append(c);
+        tr.append(el('td', null, r.name), el('td', 'n', String(r.count)), el('td', 'src', r.sources.slice(0, 6).map(s => '@' + s).join(', ') + (r.sources.length > 6 ? ' …' : '')));
+        tb.append(tr);
+      });
+      t.append(tb); rank.append(t);
+      const src = $('src'); src.replaceChildren();
+      job.profiles.forEach(p => {
+        const d = el('details', 'p'), s = el('summary'); s.append(xlink(p.handle), el('span', 'src', 'depth ' + p.depth + ' · ' + p.list.length + ' SMF · ' + p.stats.filter(x => /^Total/i.test(x)).join('')));
+        d.append(s); const l = el('div', 'list'); p.list.forEach(x => { const a = xlink(x.handle, 'chip'); a.title = x.name; l.append(a); }); d.append(l); src.append(d);
+      });
+    }
+
+    async function poll() {
+      clearTimeout(timer);
+      try { job = (await api('/api/hub/smf/jobs/current')).job; } catch (_) { job = null; }
+      render();
+      timer = setTimeout(poll, job && (job.status === 'running' || job.status === 'stopping') ? 2000 : 10000);
+    }
+
+    $('root').addEventListener('keydown', e => { if (e.key === 'Enter') $('start').click(); });
+    setTimeout(checkExt, 400); setInterval(checkExt, 15000);
+    poll();
+  </script>
+</body>
+</html>
