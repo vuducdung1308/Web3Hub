@@ -11,13 +11,18 @@ function onProfile(handle) {
   return !!el && el.textContent.toLowerCase().includes('@' + handle.toLowerCase());
 }
 
-// "1,234" / "12.5K" / "1.2M" -> number (X profile header counts)
+// X header counts in English ("12.5K", "1,234") and Vietnamese ("42,6 N" = nghìn, "1,2 Tr" = triệu,
+// "1.234", "2 T" = tỷ) -> number. A suffix must not be the first letter of a following word
+// ("305 Người theo dõi" has no suffix).
+const SUFFIX = { K: 1e3, N: 1e3, M: 1e6, TR: 1e6, B: 1e9, T: 1e9 };
 function parseCount(text) {
-  const m = /([\d][\d.,]*)\s*([KMB])?/i.exec(text || '');
+  const m = /(\d[\d.,]*)(?:\s*(Tr|[KMBNT])(?![\p{L}]))?/iu.exec(text || '');
   if (!m) return null;
-  const mult = { K: 1e3, M: 1e6, B: 1e9 }[(m[2] || '').toUpperCase()] || 1;
+  const mult = SUFFIX[(m[2] || '').toUpperCase()] || 1;
   const raw = m[1];
-  const n = mult > 1 ? parseFloat(raw.replace(',', '.')) : parseFloat(raw.replace(/[.,](?=\d{3}\b)/g, '').replace(',', '.'));
+  const n = mult > 1
+    ? parseFloat(raw.replace(',', '.'))
+    : parseFloat(raw.replace(/[.,](?=\d{3}(?!\d))/g, '').replace(',', '.'));
   return Number.isFinite(n) ? Math.round(n * mult) : null;
 }
 
