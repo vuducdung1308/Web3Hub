@@ -1,0 +1,8 @@
+{
+  "id": "portal",
+  "name": "Signal Portal",
+  "kind": "service",
+  "description": "Signals, auto-trade, Binance Square auto-posting, Telegram alerts.",
+  "start": { "launchd": "com.binance-agent-os.signal-portal", "cmd": ["./run.sh"], "cwd": "." },
+  "health": { "url": "http://127.0.0.1:8777/api/health" }
+}

@@ -1,0 +1,8 @@
+{
+  "id": "follow",
+  "name": "Personal Follow",
+  "kind": "extension",
+  "description": "Chrome side-panel extension: follow / follow-back / unfollow on X and Binance Square, with daily caps and delays.",
+  "install": { "chrome": "chrome://extensions → Developer mode → Load unpacked", "path": "extension" },
+  "version_file": "extension/manifest.json"
+}
