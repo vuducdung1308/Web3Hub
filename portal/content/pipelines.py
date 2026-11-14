@@ -15,6 +15,7 @@ _signals_auto_loop). Logic is unchanged from the originals; only wiring differs:
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 from uuid import uuid4
 
@@ -204,7 +205,18 @@ def run_news(cfg: ContentSettings, telegram=None) -> str:
 
 
 # --------------------------------------------------------------- hot movers
-def _try_trending_topic(
+_TOPIC_LOCK = threading.Lock()
+
+
+def _try_trending_topic(cfg: ContentSettings, telegram, **kwargs) -> Optional[str]:
+    """Serialized: acc1 and acc2 loops can fire within seconds of each other, and both
+    read the shared topic dedupe before either writes it — without this they pick the
+    same hashtag."""
+    with _TOPIC_LOCK:
+        return _try_trending_topic_locked(cfg, telegram, **kwargs)
+
+
+def _try_trending_topic_locked(
     cfg: ContentSettings, telegram, *, square_api_key: str, use_extension: bool, account_label: str,
     attach_image: bool = True, include_stocks: bool = False, fallback_cashtags: list[str] | None = None,
 ) -> Optional[str]:
