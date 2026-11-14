@@ -1,0 +1,5 @@
+.chrome-smf/
+Scrapling/
+.venv/
+__pycache__/
+.DS_Store
