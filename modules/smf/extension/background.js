@@ -3,6 +3,37 @@ const HUB = 'http://127.0.0.1:8777';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let running = false;
 
+// Pace presets: pause between profiles, plus a longer rest every `every` profiles.
+const PACE = {
+  normal:    { gap: [5000, 9000],    every: 10, rest: [25000, 45000] },
+  slow:      { gap: [9000, 16000],   every: 8,  rest: [40000, 80000] },
+  very_slow: { gap: [18000, 30000],  every: 6,  rest: [60000, 120000] }
+};
+const MAX_CONSECUTIVE_FAILS = 3;
+const rnd = ([lo, hi]) => lo + Math.random() * (hi - lo);
+
+// Sleep in short chunks: touches an extension API (keeps the MV3 worker alive) and sends a
+// heartbeat to the hub (keeps the job from looking stalled, and picks up a Stop request).
+// Returns true if the user pressed Stop meanwhile.
+async function sleepAlive(jobId, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    await sleep(Math.min(15000, Math.max(0, end - Date.now())));
+    await chrome.runtime.getPlatformInfo();
+    try { if ((await hubEvent(jobId, { type: 'beat' })).stop) return true; } catch (_) { /* hub busy */ }
+  }
+  return false;
+}
+
+// Wait between profiles; every N profiles take a longer rest; back off after failures.
+function breathe(jobId, pace, doneCount, failStreak) {
+  const p = PACE[pace] || PACE.slow;
+  let ms = rnd(p.gap);
+  if (doneCount > 0 && doneCount % p.every === 0) ms += rnd(p.rest);
+  if (failStreak > 0) ms += 30000 * failStreak;
+  return sleepAlive(jobId, ms);
+}
+
 async function hubGet(path) {
   const r = await fetch(HUB + path);
   if (!r.ok) throw new Error(`${path} ${r.status}`);
@@ -47,14 +78,21 @@ async function runEnrich(job) {
   let outcome = 'done';
   try {
     tabId = (await chrome.tabs.create({ url: 'about:blank', active: false })).id;
+    let done = 0, fails = 0;
     for (const handle of job.enrich_queue) {
       if ((await hubEvent(job.id, { type: 'current', handle })).stop) { outcome = 'stopped'; break; }
       let res = { ok: false, followers: null, following: null };
       try { await navigate(tabId, `https://x.com/${handle}`); res = await countsTab(tabId, handle); }
-      catch (_) { /* counted as missing */ }
+      catch (_) { await chrome.tabs.update(tabId, { url: 'about:blank' }).catch(() => {}); }
+      fails = res.ok ? 0 : fails + 1;
       const ctl = await hubEvent(job.id, { type: 'counts', handle, ok: res.ok, followers: res.followers, following: res.following });
       if (ctl.stop) { outcome = 'stopped'; break; }
-      await sleep(2000 + Math.random() * 2000);
+      if (fails >= MAX_CONSECUTIVE_FAILS) {
+        await hubEvent(job.id, { type: 'note', message: 'X stopped loading profiles (rate limit?). Paused — wait 15+ minutes, then continue with a slower pace.' });
+        outcome = 'stopped'; break;
+      }
+      done++;
+      if (await breathe(job.id, job.pace, done, fails)) { outcome = 'stopped'; break; }
     }
   } catch (_) {
     outcome = 'stopped';
@@ -74,6 +112,7 @@ async function runJob() {
   let outcome = 'done';
   try {
     tabId = (await chrome.tabs.create({ url: 'about:blank', active: false })).id;
+    let done = 0, fails = 0;
     while (queue.length && seen.size < job.max_profiles) {
       const [handle, depth] = queue.shift();
       if (seen.has(handle.toLowerCase())) continue;
@@ -81,11 +120,17 @@ async function runJob() {
       if ((await hubEvent(job.id, { type: 'current', handle })).stop) { outcome = 'stopped'; break; }
       let res = { ok: false, stats: [], list: [] };
       try { await navigate(tabId, `https://x.com/${handle}`); res = await scrapeTab(tabId, handle); }
-      catch (_) { /* counted as failed below */ }
+      catch (_) { await chrome.tabs.update(tabId, { url: 'about:blank' }).catch(() => {}); }
+      fails = res.ok ? 0 : fails + 1;
       const ctl = await hubEvent(job.id, { type: 'profile', handle, depth, ok: res.ok, stats: res.stats, list: res.list, followers: res.followers, following: res.following });
       if (ctl.stop) { outcome = 'stopped'; break; }
       if (res.ok && depth + 1 < job.depth) res.list.forEach(x => queue.push([x.handle, depth + 1]));
-      await sleep(2000 + Math.random() * 2000);
+      if (fails >= MAX_CONSECUTIVE_FAILS) {
+        await hubEvent(job.id, { type: 'note', message: 'X stopped loading profiles (rate limit?). Paused — wait 15+ minutes, then continue with a slower pace.' });
+        outcome = 'stopped'; break;
+      }
+      done++;
+      if (queue.length && await breathe(job.id, job.pace, done, fails)) { outcome = 'stopped'; break; }
     }
   } catch (_) {
     outcome = 'stopped';

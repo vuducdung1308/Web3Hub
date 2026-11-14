@@ -81,6 +81,7 @@ class JobIn(BaseModel):
     root: str
     depth: int = Field(default=1, ge=1, le=3)
     max_profiles: int = Field(default=30, ge=1, le=200)
+    pace: str = Field(default="slow", pattern="^(normal|slow|very_slow)$")
 
 
 @router.post("/jobs")
@@ -95,7 +96,7 @@ def start_job(body: JobIn, request: Request, x_hub_action: Optional[str] = Heade
     with _lock:
         if _job and _job["status"] in ("running", "stopping") and time.time() - _job["updated"] < 180:
             raise HTTPException(409, "a scan is already running")
-        _job = {"id": uuid.uuid4().hex[:12], "root": root, "depth": body.depth, "max_profiles": body.max_profiles,
+        _job = {"id": uuid.uuid4().hex[:12], "root": root, "depth": body.depth, "max_profiles": body.max_profiles, "pace": body.pace, "note": "",
                 "status": "running", "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "started_file": time.strftime("%Y%m%d_%H%M%S"), "updated": time.time(),
                 "current": None, "profiles": [], "failed": [], "extension_seen": False,
@@ -113,7 +114,7 @@ def current_job() -> Dict[str, Any]:
         job = _job
         if job is None:
             return {"job": None}
-        for k, v in (("counts", {}), ("phase", "scan"), ("enrich_queue", []), ("enrich_done", 0)):
+        for k, v in (("counts", {}), ("phase", "scan"), ("enrich_queue", []), ("enrich_done", 0), ("pace", "slow"), ("note", "")):
             job.setdefault(k, v)
         if job["status"] in ("running", "stopping") and time.time() - job["updated"] > 180:
             job["status"] = "stalled"
@@ -127,6 +128,7 @@ class EventIn(BaseModel):
     ok: bool = True
     stats: List[str] = []
     list: List[Dict[str, str]] = []
+    message: str = ""
     followers: Optional[int] = Field(default=None, ge=0, le=10**10)
     following: Optional[int] = Field(default=None, ge=0, le=10**10)
 
@@ -144,6 +146,8 @@ def job_event(job_id: str, ev: EventIn, request: Request,
         stop = job["status"] == "stopping"
         if ev.type == "current" and HANDLE_RE.match(ev.handle):
             job["current"] = ev.handle
+        elif ev.type == "note":
+            job["note"] = ev.message[:200]
         elif ev.type == "counts" and HANDLE_RE.match(ev.handle):
             job["enrich_done"] = job.get("enrich_done", 0) + 1
             if ev.ok and ev.followers is not None and ev.following is not None:
@@ -170,6 +174,7 @@ def job_event(job_id: str, ev: EventIn, request: Request,
 
 class EnrichIn(BaseModel):
     top: int = Field(default=40, ge=1, le=150)
+    pace: str = Field(default="slow", pattern="^(normal|slow|very_slow)$")
 
 
 @router.post("/jobs/{job_id}/enrich")
@@ -186,7 +191,7 @@ def enrich_job(job_id: str, body: EnrichIn, request: Request,
         queue = [r["handle"] for r in ranked[: body.top] if r["followers"] is None]
         if not queue:
             raise HTTPException(409, "the top entries already have counts")
-        _job.update(status="running", phase="enrich", enrich_queue=queue, enrich_done=0, updated=time.time(), current=None)
+        _job.update(note="", pace=body.pace, status="running", phase="enrich", enrich_queue=queue, enrich_done=0, updated=time.time(), current=None)
         return {"queued": len(queue)}
 
 

@@ -22,7 +22,7 @@
     .pip { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
     .ok .pip { background: var(--good); box-shadow: 0 0 0 3px rgba(63,185,80,.18); } .warn .pip { background: var(--warn); box-shadow: 0 0 0 3px rgba(210,153,34,.18); } .bad .pip { background: var(--bad); box-shadow: 0 0 0 3px rgba(248,81,73,.18); }
     .pill.ok { color: var(--good); border-color: rgba(63,185,80,.35); } .pill.warn { color: var(--warn); border-color: rgba(210,153,34,.4); } .pill.bad { color: var(--bad); border-color: rgba(248,81,73,.4); }
-    .form { display: grid; grid-template-columns: 1fr 250px 130px auto; gap: 12px; align-items: end; }
+    .form { display: grid; grid-template-columns: 1fr 230px 110px 190px auto; gap: 12px; align-items: end; }
     label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
     input, select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; font: inherit; font-size: 14px; }
     input:focus, select:focus { outline: none; border-color: var(--tool); }
@@ -94,9 +94,17 @@
         <label>Max profiles
           <input id="max" type="number" min="1" max="200" value="30" />
         </label>
+        <label>Pace
+          <select id="pace">
+            <option value="normal">Normal</option>
+            <option value="slow" selected>Slow (default)</option>
+            <option value="very_slow">Very slow</option>
+          </select>
+        </label>
         <button class="btn" id="start">Scan</button>
       </div>
-      <div class="hint" id="startMsg">Kaito only shows the top 15–20 Smart Followers per account. Depth 1 takes about 10 seconds; depth 2 opens one profile per SMF (roughly 6–8 s each). Keep Chrome open and stay logged in to X while it runs.</div>
+      <div class="hint" id="startMsg"></div>
+      <div class="hint" id="estimate"></div>
     </div>
 
     <div class="panel" id="progress" hidden>
@@ -109,6 +117,7 @@
         <a class="btn" id="dl" hidden>Download Excel</a>
       </div>
       <div class="bar"><i id="barFill"></i></div>
+      <div class="banner" id="note" style="margin-top:12px" hidden></div>
     </div>
 
     <div class="panel" id="results" hidden>
@@ -152,7 +161,7 @@
       const r = await ext('smf-ping');
       const pill = $('extPill'), ok = !!(r && r.ok);
       pill.className = 'pill ' + (ok ? 'ok' : 'warn');
-      const old = ok && r.version !== '1.1.1';
+      const old = ok && r.version !== '1.2.0';
       pill.className = 'pill ' + (ok && !old ? 'ok' : 'warn');
       $('extText').textContent = !ok ? 'extension not detected' : old ? 'extension v' + r.version + ' is outdated — reload it in chrome://extensions' : 'extension connected · v' + r.version;
       $('installBanner').hidden = ok;
@@ -168,7 +177,7 @@
       if (!(await checkExt())) { $('startMsg').textContent = 'Install the extension first (see the yellow box above).'; return; }
       try {
         await api('/api/hub/smf/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub-Action': 'smf-start' },
-          body: JSON.stringify({ root: $('root').value, depth: +$('depth').value, max_profiles: +$('max').value }) });
+          body: JSON.stringify({ root: $('root').value, depth: +$('depth').value, max_profiles: +$('max').value, pace: $('pace').value }) });
       } catch (e) { $('startMsg').textContent = 'Could not start: ' + e.message; return; }
       const r = await ext('smf-run', 4000);
       if (!r || !r.ok) $('startMsg').textContent = 'The extension did not respond — reload the extension and this page.';
@@ -179,11 +188,24 @@
       await api('/api/hub/smf/jobs/' + job.id + '/stop', { method: 'POST', headers: { 'X-Hub-Action': 'smf-start' } }).catch(() => {});
       poll();
     };
+    // Rough time estimate: page load + widget + pause, plus a longer rest every few profiles.
+    const PER = { normal: [14, 10, 35], slow: [22, 8, 60], very_slow: [38, 6, 90] }; // sec/profile, rest every, rest sec
+    function minutes(n, pace) { const [per, every, rest] = PER[pace]; return Math.max(1, Math.round((n * per + Math.floor(n / every) * rest) / 60)); }
+    function updateEstimate() {
+      const d = +$('depth').value, max = +$('max').value || 1, pace = $('pace').value;
+      const expect = d === 1 ? 1 : Math.min(max, d === 2 ? 21 : max);
+      $('estimate').textContent = 'Kaito shows only the top 15–20 Smart Followers per account. Estimated time: about ' + minutes(expect, pace)
+        + ' min' + (d > 1 ? ' for the ~' + expect + ' profiles depth ' + d + ' usually opens (up to ' + minutes(max, pace) + ' min at the max)' : '')
+        + '. It pauses a bit between profiles and rests every few — that is what keeps X from freezing. Keep Chrome open and logged in to X.';
+    }
+    ['depth', 'max', 'pace'].forEach(id => $(id).addEventListener('input', updateEstimate));
+    updateEstimate();
+
     $('enrich').onclick = async () => {
       if (!job) return;
       $('enrichMsg').textContent = '';
       try {
-        await api('/api/hub/smf/jobs/' + job.id + '/enrich', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub-Action': 'smf-start' }, body: JSON.stringify({ top: +$('enrichN').value }) });
+        await api('/api/hub/smf/jobs/' + job.id + '/enrich', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hub-Action': 'smf-start' }, body: JSON.stringify({ top: +$('enrichN').value, pace: $('pace').value }) });
       } catch (e) { $('enrichMsg').textContent = e.message; return; }
       const r = await ext('smf-run', 4000);
       if (!r || !r.ok) $('enrichMsg').textContent = 'The extension did not respond — reload it and this page.';
@@ -209,6 +231,7 @@
         + (!enriching && job.failed.length ? ' · ' + job.failed.length + ' without widget' : '');
       $('barFill').style.width = Math.min(100, Math.round(100 * n / Math.max(1, total))) + '%';
       $('stop').hidden = !active;
+      $('note').hidden = !job.note; $('note').textContent = job.note || '';
       $('dl').hidden = !job.profiles.length; $('dl').href = '/api/hub/smf/jobs/' + job.id + '/download.xlsx';
 
       $('results').hidden = !job.profiles.length;
