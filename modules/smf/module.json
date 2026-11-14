@@ -1,0 +1,9 @@
+{
+  "id": "smf",
+  "name": "Lọc SMF",
+  "kind": "job",
+  "description": "Builds an Excel report from Kaito Smart Followers data (smf_raw.txt, collected with smf_console.js in the browser).",
+  "run": { "cmd": ["python3", "build_smf_xlsx.py"], "cwd": "." },
+  "inputs": ["smf_raw.txt"],
+  "outputs": ["SMF_DungMagicSquare.xlsx"]
+}
