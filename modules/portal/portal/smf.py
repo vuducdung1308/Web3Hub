@@ -70,6 +70,19 @@ def _latest_from_disk() -> Optional[Dict[str, Any]]:
         return None
 
 
+def _all_jobs() -> List[Dict[str, Any]]:
+    jobs: List[Dict[str, Any]] = []
+    if DATA_DIR is not None and DATA_DIR.is_dir():
+        for f in DATA_DIR.glob("job_*.json"):
+            try:
+                j = json.loads(f.read_text(encoding="utf-8"))
+                if j.get("profiles"):
+                    jobs.append(j)
+            except (OSError, ValueError):
+                continue
+    return jobs
+
+
 def _view(job: Dict[str, Any]) -> Dict[str, Any]:
     ranking: List[Dict[str, Any]] = []
     if job["profiles"]:
@@ -219,6 +232,27 @@ def stop_job(job_id: str, request: Request, x_hub_action: Optional[str] = Header
         if _job["status"] == "running":
             _job["status"] = "stopping"
         return {"status": _job["status"]}
+
+
+@router.get("/all")
+def all_scans() -> Dict[str, Any]:
+    """Every SMF from every saved scan, merged (one row per handle)."""
+    jobs = _all_jobs()
+    rows = _xlsx_module().master_rows(jobs) if jobs else []
+    return {"scans": len(jobs), "total": len(rows), "with_counts": sum(1 for r in rows if r["followers"] is not None),
+            "rows": [{**r, "sources": r["sources"], "roots": r["roots"]} for r in rows]}
+
+
+@router.get("/all.xlsx")
+def all_scans_xlsx() -> FileResponse:
+    jobs = _all_jobs()
+    if not jobs:
+        raise HTTPException(404, "nothing to export")
+    assert DATA_DIR is not None
+    name = f"SMF_ALL_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"
+    path = _xlsx_module().build_master_workbook(jobs, DATA_DIR / name)
+    return FileResponse(str(path), filename=name,
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 @router.get("/jobs/{job_id}/download.xlsx")

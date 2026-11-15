@@ -128,6 +128,7 @@
       <div class="tabs">
         <button class="tab on" data-t="rank">Ranking</button>
         <button class="tab" data-t="src">By source</button>
+        <button class="tab" data-t="all">All scans</button>
       </div>
       <div class="toolbar" id="enrichBar">
         <span>Following / followers are known only for profiles the scan opened.</span>
@@ -138,6 +139,7 @@
       </div>
       <div id="rank"></div>
       <div id="src" hidden></div>
+      <div id="all" hidden></div>
     </div>
   </div>
 
@@ -172,7 +174,7 @@
     }
 
     // ---- API ----
-    let job = null, tab = 'rank', timer = null, sortKey = 'count', sortDir = -1;
+    let allLoaded = false, job = null, tab = 'rank', timer = null, sortKey = 'count', sortDir = -1;
     async function api(path, opts) { const r = await fetch(path, opts); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(Array.isArray(j.detail) ? j.detail.map(d => (d.loc || []).slice(-1) + ': ' + d.msg).join('; ') : (j.detail || r.status)); return j; }
 
     $('start').onclick = async () => {
@@ -216,13 +218,15 @@
       if (!r || !r.ok) $('enrichMsg').textContent = 'The extension did not respond — reload it and this page.';
       poll();
     };
-    document.querySelectorAll('.tab').forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
+    document.querySelectorAll('.tab').forEach(b => b.onclick = () => { tab = b.dataset.t; if (tab === 'all') allLoaded = false; render(); });
 
     // ---- render ----
     const STATE = { running: ['warn', 'Scanning'], stopping: ['warn', 'Stopping'], done: ['ok', 'Finished'], stopped: ['warn', 'Stopped'], stalled: ['bad', 'No activity — extension stopped?'] };
     function render() {
       document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.t === tab));
-      $('rank').hidden = tab !== 'rank'; $('src').hidden = tab !== 'src';
+      $('rank').hidden = tab !== 'rank'; $('src').hidden = tab !== 'src'; $('all').hidden = tab !== 'all';
+      $('enrichBar').hidden = tab === 'all';
+      if (tab === 'all' && !allLoaded) loadAll();
       if (!job) return;
       $('progress').hidden = false;
       const [tone, label] = STATE[job.status] || ['warn', job.status];
@@ -258,14 +262,14 @@
       });
       const fmt = v => v == null ? '–' : v.toLocaleString('en-US');
       const tb = el('tbody');
-      rows.slice(0, 300).forEach((r, i) => {
+      rows.forEach((r, i) => {
         const tr = el('tr'); tr.append(el('td', 'n', String(i + 1)));
         const c = el('td'); c.append(xlink(r.handle)); if (r.direct) c.append(el('span', 'tag', 'direct')); tr.append(c);
         tr.append(el('td', null, r.name),
           el('td', 'num' + (r.following == null ? ' dim' : ''), fmt(r.following)),
           el('td', 'num' + (r.followers == null ? ' dim' : ''), fmt(r.followers)),
           el('td', 'num' + (r.ratio == null ? ' dim' : ''), r.ratio == null ? '–' : r.ratio.toLocaleString('en-US')),
-          el('td', 'n', String(r.count)), el('td', 'src', r.sources.slice(0, 6).map(s => '@' + s).join(', ') + (r.sources.length > 6 ? ' …' : '')));
+          el('td', 'n', String(r.count)), srcCell(r.sources));
         tb.append(tr);
       });
       t.append(tb); rank.append(t);
@@ -277,6 +281,41 @@
         const d = el('details', 'p'), s = el('summary'); s.append(xlink(p.handle), el('span', 'src', 'depth ' + p.depth + ' · ' + p.list.length + ' SMF · ' + p.stats.filter(x => /^Total/i.test(x)).join('')));
         d.append(s); const l = el('div', 'list'); p.list.forEach(x => { const a = xlink(x.handle, 'chip'); a.title = x.name; l.append(a); }); d.append(l); src.append(d);
       });
+    }
+
+    function srcCell(sources) {
+      const c = el('td', 'src', sources.slice(0, 6).map(s => '@' + s).join(', ') + (sources.length > 6 ? ' +' + (sources.length - 6) + ' more' : ''));
+      if (sources.length > 6) c.title = sources.map(s => '@' + s).join(', ');
+      return c;
+    }
+
+    // ---- all scans merged ----
+    async function loadAll() {
+      allLoaded = true;
+      const box = $('all'); box.replaceChildren(el('div', 'hint', 'Loading…'));
+      let d;
+      try { d = await api('/api/hub/smf/all'); } catch (e) { allLoaded = false; box.replaceChildren(el('div', 'hint', 'Could not load: ' + e.message)); return; }
+      box.replaceChildren();
+      const bar = el('div', 'toolbar');
+      const a = el('a', 'btn', 'Download Excel (all scans)'); a.href = '/api/hub/smf/all.xlsx';
+      bar.append(el('span', null, d.total + ' distinct SMFs from ' + d.scans + ' saved scans · ' + d.with_counts + ' with Following/Followers'), el('span', 'grow'), a);
+      box.append(bar);
+      const fmt = v => v == null ? '–' : v.toLocaleString('en-US');
+      const t = el('table'), hr = el('tr');
+      ['#', 'Smart Follower', 'Name', 'Following', 'Followers', 'Ratio', 'Sources', 'Scans', 'Last seen', 'Listed by'].forEach((l, i) => hr.append(el('th', i >= 3 && i <= 7 ? 'num' : '', l)));
+      const th = el('thead'); th.append(hr); t.append(th);
+      const tb = el('tbody');
+      d.rows.forEach((r, i) => {
+        const tr = el('tr', null);
+        tr.append(el('td', 'n', String(i + 1)));
+        const c = el('td'); c.append(xlink(r.handle)); tr.append(c, el('td', null, r.name),
+          el('td', 'num' + (r.following == null ? ' dim' : ''), fmt(r.following)),
+          el('td', 'num' + (r.followers == null ? ' dim' : ''), fmt(r.followers)),
+          el('td', 'num' + (r.ratio == null ? ' dim' : ''), r.ratio == null ? '–' : r.ratio.toLocaleString('en-US')),
+          el('td', 'n', String(r.sources.length)), el('td', 'n', String(r.roots.length)), el('td', 'src', r.last_seen), srcCell(r.sources));
+        tb.append(tr);
+      });
+      t.append(tb); box.append(t);
     }
 
     async function poll() {

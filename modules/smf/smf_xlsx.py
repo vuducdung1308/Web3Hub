@@ -120,6 +120,59 @@ def build_workbook(profiles: List[Dict[str, Any]], dst: Path, counts: Dict[str, 
     return dst
 
 
+def master_rows(jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Merge every saved scan into one list: one row per distinct SMF handle.
+    Counts come from the most recent scan that has them."""
+    jobs = sorted(jobs, key=lambda j: j.get("started_file", ""))
+    rows: Dict[str, Dict[str, Any]] = {}
+    for j in jobs:
+        day = j.get("started", "")[:10]
+        for p in j.get("profiles", []):
+            for x in p["list"]:
+                key = x["handle"].lower()
+                r = rows.setdefault(key, {"handle": x["handle"], "name": "", "sources": set(), "roots": set(),
+                                          "first_seen": day, "last_seen": day, "followers": None, "following": None})
+                r["name"] = x.get("name") or r["name"]
+                r["sources"].add(p["handle"].lower())
+                r["roots"].add(j.get("root", ""))
+                r["last_seen"] = day
+        for h, c in (j.get("counts") or {}).items():
+            if h in rows and c.get("followers") is not None:
+                rows[h]["followers"], rows[h]["following"] = c["followers"], c["following"]
+    out = []
+    for r in rows.values():
+        out.append({**r, "sources": sorted(r["sources"]), "roots": sorted(r["roots"]),
+                    "ratio": ratio(r["followers"], r["following"])})
+    out.sort(key=lambda r: (-len(r["sources"]), r["handle"].lower()))
+    return out
+
+
+def build_master_workbook(jobs: List[Dict[str, Any]], dst: Path) -> Path:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Tất cả SMF"
+    _header(ws, ["Hạng", "SMF handle", "SMF tên", "Following", "Followers", "Ratio", "Số nguồn", "Số lần quét gốc",
+                 "Quét từ (handle gốc)", "Thấy lần đầu", "Thấy lần cuối", "Xuất hiện trong danh sách của", "Link"])
+    for rank, r in enumerate(master_rows(jobs), 1):
+        ws.append([rank, r["handle"], r["name"], r["following"], r["followers"], r["ratio"], len(r["sources"]),
+                   len(r["roots"]), ", ".join(r["roots"]), r["first_seen"], r["last_seen"], ", ".join(r["sources"]),
+                   f"https://x.com/{r['handle']}"])
+        _link(ws, ws.max_row, 13, r["handle"])
+    ws.auto_filter.ref = ws.dimensions
+    _autosize(ws, 60)
+
+    ws = wb.create_sheet("Các lần quét")
+    _header(ws, ["Handle gốc", "Bắt đầu", "Độ sâu", "Profile đã quét", "Profile lỗi", "SMF duy nhất", "Đã có Following/Followers"])
+    for j in sorted(jobs, key=lambda j: j.get("started_file", "")):
+        hs = {x["handle"].lower() for p in j.get("profiles", []) for x in p["list"]}
+        ws.append([j.get("root"), j.get("started"), j.get("depth"), len(j.get("profiles", [])),
+                   len(j.get("failed", [])), len(hs), len(j.get("counts") or {})])
+    _autosize(ws)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(dst)
+    return dst
+
+
 if __name__ == "__main__":
     src = Path(sys.argv[1])
     job = json.loads(src.read_text(encoding="utf-8"))
