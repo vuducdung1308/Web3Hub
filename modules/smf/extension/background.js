@@ -110,6 +110,7 @@ async function runJob() {
   const seen = new Set();
   let tabId = null;
   let outcome = 'done';
+  let next = null;
   try {
     tabId = (await chrome.tabs.create({ url: 'about:blank', active: false })).id;
     let done = 0, fails = 0;
@@ -135,9 +136,12 @@ async function runJob() {
   } catch (_) {
     outcome = 'stopped';
   } finally {
-    try { await hubEvent(job.id, { type: outcome }); } catch (_) { /* hub gone */ }
+    try { next = (await hubEvent(job.id, { type: outcome })).next; } catch (_) { /* hub gone */ }
     if (tabId !== null) chrome.tabs.remove(tabId).catch(() => {});
   }
+  // Depth >= 2: the hub queued the ratio lookups for the last tier — continue after a normal pause (no deeper scan).
+  if (next === 'enrich' && !(await sleepAlive(job.id, rnd((PACE[job.pace] || PACE.slow).gap)))) return runJob();
+  if (next === 'enrich') await hubEvent(job.id, { type: 'stopped' }).catch(() => {});
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, respond) => {

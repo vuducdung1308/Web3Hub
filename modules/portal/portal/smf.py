@@ -82,6 +82,7 @@ class JobIn(BaseModel):
     depth: int = Field(default=1, ge=1, le=3)
     max_profiles: int = Field(default=30, ge=1, le=200)
     pace: str = Field(default="slow", pattern="^(normal|slow|very_slow)$")
+    ratio_top: int = Field(default=40, ge=0, le=150)  # depth>=2: fetch follower/following of the top-N unscanned SMFs afterwards (0 = off)
 
 
 @router.post("/jobs")
@@ -96,7 +97,7 @@ def start_job(body: JobIn, request: Request, x_hub_action: Optional[str] = Heade
     with _lock:
         if _job and _job["status"] in ("running", "stopping") and time.time() - _job["updated"] < 180:
             raise HTTPException(409, "a scan is already running")
-        _job = {"id": uuid.uuid4().hex[:12], "root": root, "depth": body.depth, "max_profiles": body.max_profiles, "pace": body.pace, "note": "",
+        _job = {"id": uuid.uuid4().hex[:12], "root": root, "depth": body.depth, "max_profiles": body.max_profiles, "pace": body.pace, "ratio_top": body.ratio_top, "note": "",
                 "status": "running", "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "started_file": time.strftime("%Y%m%d_%H%M%S"), "updated": time.time(),
                 "current": None, "profiles": [], "failed": [], "extension_seen": False,
@@ -114,7 +115,7 @@ def current_job() -> Dict[str, Any]:
         job = _job
         if job is None:
             return {"job": None}
-        for k, v in (("counts", {}), ("phase", "scan"), ("enrich_queue", []), ("enrich_done", 0), ("pace", "slow"), ("note", "")):
+        for k, v in (("counts", {}), ("phase", "scan"), ("enrich_queue", []), ("enrich_done", 0), ("pace", "slow"), ("note", ""), ("ratio_top", 0)):
             job.setdefault(k, v)
         if job["status"] in ("running", "stopping") and time.time() - job["updated"] > 180:
             job["status"] = "stalled"
@@ -164,12 +165,26 @@ def job_event(job_id: str, ev: EventIn, request: Request,
             else:
                 job["failed"].append(ev.handle)
             _save(job)
+        elif ev.type == "done" and not stop and job["phase"] == "scan" and job["depth"] >= 2 and job.get("ratio_top", 0) > 0:
+            # Scan finished: now read follower/following of the SMFs we only know from lists (never scanned, so no extra tier).
+            queue = _enrich_queue(job, job["ratio_top"])
+            if queue:
+                job.update(note="", phase="enrich", enrich_queue=queue, enrich_done=0, current=None)
+                _save(job)
+                return {"stop": False, "next": "enrich"}
+            job["status"], job["current"] = "done", None
+            _save(job)
         elif ev.type in ("done", "stopped"):
             job["status"] = "done" if (ev.type == "done" and not stop) else "stopped"
             job["current"] = None
             job["phase"] = "scan"
             _save(job)
         return {"stop": stop or job["status"] != "running"}
+
+
+def _enrich_queue(job: Dict[str, Any], top: int) -> List[str]:
+    ranked = _xlsx_module().ranking(job["profiles"], job.get("counts"))
+    return [r["handle"] for r in ranked if r["followers"] is None][:top]
 
 
 class EnrichIn(BaseModel):
@@ -188,7 +203,7 @@ def enrich_job(job_id: str, body: EnrichIn, request: Request,
         if _job["status"] in ("running", "stopping"):
             raise HTTPException(409, "scan still running")
         ranked = _xlsx_module().ranking(_job["profiles"], _job.get("counts"))
-        queue = [r["handle"] for r in ranked[: body.top] if r["followers"] is None]
+        queue = [r["handle"] for r in ranked[: body.top] if r["followers"] is None]  # manual: top-N of the whole ranking
         if not queue:
             raise HTTPException(409, "the top entries already have counts")
         _job.update(note="", pace=body.pace, status="running", phase="enrich", enrich_queue=queue, enrich_done=0, updated=time.time(), current=None)
