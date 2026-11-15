@@ -79,7 +79,34 @@
     .msg { font-size: 12.5px; color: var(--muted); } .msg.err { color: var(--bad); }
     .banner { border: 1px solid rgba(248,81,73,.5); background: rgba(248,81,73,.08); border-radius: 10px; padding: 12px 14px; font-size: 13px; }
 
+    /* ---- tabs ---- */
+    .tabs { display: flex; gap: 2px; overflow-x: auto; border-bottom: 1px solid var(--border); scrollbar-width: thin; }
+    .tab { background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--muted); font: inherit; font-weight: 600; font-size: 13.5px; padding: 11px 15px; cursor: pointer; white-space: nowrap; display: flex; align-items: center; gap: 8px; }
+    .tab:hover { color: var(--text); }
+    .tab.on { color: var(--text); border-bottom-color: var(--amber); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--off); flex: none; }
+    .dot.running { background: var(--good); box-shadow: 0 0 0 3px rgba(63,185,80,.18); } .dot.dry, .dot.waiting { background: var(--amber); }
+    .panel { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px 24px; display: grid; gap: 20px; position: relative; overflow: hidden; }
+    .panel::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--c, var(--off)); }
+    .panel.running { --c: var(--good); } .panel.dry, .panel.waiting { --c: var(--amber); }
+    .panel .head h3 { font-size: 18px; }
+    .panel .blurb { font-size: 13px; max-width: 80ch; }
+    .tiles { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+    .panel .fields { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+    .panel .settings { border-top: 1px solid var(--border); padding-top: 18px; }
+    .stitle { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--muted); }
+    /* overview table */
+    .otable { display: grid; }
+    .orow { display: grid; grid-template-columns: minmax(180px, 1.7fr) minmax(110px, .9fr) minmax(70px, .6fr) minmax(90px, .8fr) minmax(90px, .8fr) 52px; gap: 14px; align-items: center; padding: 13px 4px; border-bottom: 1px solid var(--border); font-size: 13.5px; }
+    .orow:last-child { border-bottom: 0; }
+    .orow.hdr { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 1px; padding-top: 0; }
+    .orow .nm { font-weight: 600; display: flex; align-items: center; gap: 10px; cursor: pointer; }
+    .orow .nm:hover { color: var(--accent); }
+    .orow .dim { color: var(--muted); }
+    .orow .sw { justify-self: end; } .orow .chip { justify-self: start; }
+
     @media (max-width: 820px) { .ctrl { grid-template-columns: 1fr; } .chips { justify-content: flex-start; } }
+    @media (max-width: 700px) { .orow { grid-template-columns: 1fr auto; } .orow.hdr { display: none; } .orow > :nth-child(n+3):not(:last-child) { display: none; } .panel { padding: 18px 16px; } }
     @media (max-width: 560px) { .wrap { padding: 16px 14px 60px; } .top { padding: 12px 14px; } .brand small { display: none; } .tiles { grid-template-columns: 1fr 1fr; } .fields { grid-template-columns: 1fr; } .tiles .tile:last-child { grid-column: 1 / -1; } }
   </style>
 </head>
@@ -107,7 +134,6 @@
     const reset = key => api('/api/content/config/' + key, { method: 'DELETE', headers: HDR });
 
     let cfg = null;
-    const open = new Set();   // cards whose settings are expanded (survives re-render)
 
     const ago = ts => { if (!ts) return 'never'; const s = Math.max(0, Date.now() / 1000 - ts); return s < 90 ? Math.round(s) + ' s ago' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 172800 ? (s / 3600).toFixed(1) + ' h ago' : Math.round(s / 86400) + ' d ago'; };
     const inn = ts => { const s = ts - Date.now() / 1000; return s <= 30 ? 'any moment' : 'in ' + (s < 5400 ? Math.round(s / 60) + ' min' : (s / 3600).toFixed(1) + ' h'); };
@@ -175,7 +201,7 @@
     }
 
     function fieldBox(f, ctl) {
-      const box = el('div', 'f' + (f.type === 'list' || f.key.endsWith('_model') ? ' wide' : '')); box.append(el('span', null, f.label), ctl.node);
+      const box = el('div', 'f' + (f.type === 'list' ? ' wide' : '')); box.append(el('span', null, f.label), ctl.node);
       if (f.help) box.append(el('div', 'help', f.help));
       if (f.overridden) {
         const d = el('div', 'def', '.env default: ' + show(f.default)), a = el('a', null, 'reset');
@@ -205,18 +231,22 @@
 
     const tile = (l, v, dim) => { const t = el('div', 'tile'); t.append(el('div', 'l', l), el('div', 'v' + (dim ? ' dim' : ''), v)); return t; };
 
-    function pipelineCard(g) {
+    const short = g => g.title.split(' (')[0];
+    function pstate(g) {
       const on = g.fields.find(f => f.primary), s = g.pipeline ? cfg.schedules[g.pipeline] : null;
-      let state = 'off', label = 'Off';
-      if (on.value) {
-        if (!master()) { state = 'waiting'; label = 'Waiting for master switch'; }
-        else if (s && !s.active) { state = 'waiting'; label = 'Needs account 2 key'; }
-        else { state = dry() ? 'dry' : 'running'; label = dry() ? 'Dry run' : 'Running'; }
-      }
-      const card = el('div', 'card ' + state);
-      const head = el('div', 'head'); head.append(el('h3', null, g.title));
-      head.append(el('span', 'chip ' + (state === 'running' ? 'ok' : state === 'off' ? '' : 'warn'), label), sw(on.value, (v, i) => applyNow(on.key, v, () => { i.checked = !v; })));
-      card.append(head, el('p', 'blurb', g.blurb));
+      if (!on || !on.value) return { state: 'off', label: 'Off' };
+      if (!master()) return { state: 'waiting', label: 'Waiting for master switch' };
+      if (s && !s.active) return { state: 'waiting', label: 'Needs account 2 key' };
+      return dry() ? { state: 'dry', label: 'Dry run' } : { state: 'running', label: 'Running' };
+    }
+    const chipOf = st => el('span', 'chip ' + (st.state === 'running' ? 'ok' : st.state === 'off' ? '' : 'warn'), st.label);
+
+    function pipelinePanel(g) {
+      const on = g.fields.find(f => f.primary), s = g.pipeline ? cfg.schedules[g.pipeline] : null, st = pstate(g);
+      const p = el('div', 'panel ' + st.state);
+      const head = el('div', 'head'); head.append(el('h3', null, short(g)), chipOf(st),
+        sw(on.value, (v, i) => applyNow(on.key, v, () => { i.checked = !v; }), true));
+      p.append(head, el('p', 'blurb', g.blurb));
       const tiles = el('div', 'tiles');
       if (s) {
         tiles.append(tile('Every', every(s.interval_sec)), tile('Last run', ago(s.last_run), !s.last_run),
@@ -226,28 +256,57 @@
       } else {
         tiles.append(tile('Attached to', 'entry-signal posts'), tile('Account', '1 only'), tile('Image', 'simulated card'));
       }
-      card.append(tiles);
-      const body = settings(g); body.hidden = !open.has(g.id);
-      const tg = el('button', 'toggle', (open.has(g.id) ? '▾ ' : '▸ ') + 'Settings');
-      tg.onclick = () => { open.has(g.id) ? open.delete(g.id) : open.add(g.id); body.hidden = !open.has(g.id); tg.textContent = (open.has(g.id) ? '▾ ' : '▸ ') + 'Settings'; };
-      card.append(tg, body); return card;
+      p.append(tiles, el('h4', 'stitle', 'Settings'), settings(g));
+      return p;
     }
 
-    function generalCard() {
+    function generalPanel() {
       const g = cfg.groups.find(x => x.id === 'general');
-      const card = el('div', 'card running'); card.style.setProperty('--c', 'var(--accent)');
-      card.append(el('div', 'head', '')); card.firstChild.append(el('h3', null, 'Images & language'));
-      card.append(el('p', 'blurb', 'Shared by every pipeline: post language, cover images, watermark, and how account 1 posts.'));
-      card.append(settings(g, ['enabled', 'dry_run'])); return card;
+      const p = el('div', 'panel'); p.style.setProperty('--c', 'var(--accent)');
+      const head = el('div', 'head'); head.append(el('h3', null, 'Images & language')); p.append(head);
+      p.append(el('p', 'blurb', 'Shared by every pipeline: post language, cover images, watermark, and how account 1 posts.'));
+      p.append(settings(g, ['enabled', 'dry_run'])); return p;
+    }
+
+    function overviewPanel() {
+      const p = el('div', 'panel'); p.style.setProperty('--c', 'var(--accent)');
+      const t = el('div', 'otable');
+      const hdr = el('div', 'orow hdr'); ['Pipeline', 'Status', 'Every', 'Last run', 'Next run', ''].forEach(x => hdr.append(el('span', null, x))); t.append(hdr);
+      cfg.groups.filter(g => g.id !== 'general').forEach(g => {
+        const on = g.fields.find(f => f.primary), s = g.pipeline ? cfg.schedules[g.pipeline] : null, st = pstate(g);
+        const r = el('div', 'orow'), nm = el('span', 'nm'); nm.append(el('span', 'dot ' + st.state), document.createTextNode(short(g)));
+        nm.onclick = () => go(g.id);
+        const dim = v => el('span', 'dim', v);
+        r.append(nm, chipOf(st), s ? el('span', null, every(s.interval_sec)) : dim('with hot movers'),
+          s ? el('span', s.last_run ? null : 'dim', ago(s.last_run)) : dim('—'),
+          s && s.active && s.next_run ? el('span', null, inn(s.next_run)) : dim('—'),
+          sw(on.value, (v, i) => applyNow(on.key, v, () => { i.checked = !v; })));
+        t.append(r);
+      });
+      p.append(t); return p;
+    }
+
+    let tab = (() => { try { return localStorage.getItem('contentTab') || 'overview'; } catch (_) { return 'overview'; } })();
+    function go(id) { tab = id; try { localStorage.setItem('contentTab', id); } catch (_) {} render(); }
+
+    function tabBar() {
+      const bar = el('div', 'tabs');
+      const add = (id, label, state) => {
+        const b = el('button', 'tab' + (tab === id ? ' on' : '')); if (state) b.append(el('span', 'dot ' + state));
+        b.append(document.createTextNode(label)); b.onclick = () => go(id); bar.append(b);
+      };
+      add('overview', 'Overview');
+      cfg.groups.filter(g => g.id !== 'general').forEach(g => add(g.id, short(g).replace(' — account ', ' · acc '), pstate(g).state));
+      add('general', 'Images & language');
+      return bar;
     }
 
     function render() {
       const root = $('root'); root.replaceChildren();
-      root.append(controlBar());
-      const sec = el('div'); const h = el('div', 'sec'); h.append(el('h2', null, 'Pipelines'));
-      const grid = el('div', 'grid');
-      cfg.groups.filter(g => g.id !== 'general').forEach(g => grid.append(pipelineCard(g)));
-      grid.append(generalCard()); sec.append(h, grid); root.append(sec);
+      const groups = cfg.groups.filter(g => g.id !== 'general');
+      if (tab !== 'overview' && tab !== 'general' && !groups.some(g => g.id === tab)) tab = 'overview';
+      root.append(controlBar(), tabBar(),
+        tab === 'overview' ? overviewPanel() : tab === 'general' ? generalPanel() : pipelinePanel(groups.find(g => g.id === tab)));
     }
 
     async function load() {
