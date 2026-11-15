@@ -82,7 +82,7 @@ class JobIn(BaseModel):
     depth: int = Field(default=1, ge=1, le=3)
     max_profiles: int = Field(default=30, ge=1, le=200)
     pace: str = Field(default="slow", pattern="^(normal|slow|very_slow)$")
-    ratio_top: int = Field(default=40, ge=0, le=150)  # depth>=2: fetch follower/following of the top-N unscanned SMFs afterwards (0 = off)
+    ratio_top: int = Field(default=40, ge=0, le=1000)  # depth>=2: fetch follower/following of the top-N unscanned SMFs afterwards (0 = off)
 
 
 @router.post("/jobs")
@@ -188,7 +188,7 @@ def _enrich_queue(job: Dict[str, Any], top: int) -> List[str]:
 
 
 class EnrichIn(BaseModel):
-    top: int = Field(default=40, ge=1, le=150)
+    top: int = Field(default=40, ge=1, le=1000)
     pace: str = Field(default="slow", pattern="^(normal|slow|very_slow)$")
 
 

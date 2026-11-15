@@ -102,7 +102,7 @@
           </select>
         </label>
         <label id="ratioWrap" title="Depth 2+: after the scan, read Following/Followers of the SMFs found in the last tier (no deeper scan). 0 = skip.">Ratio, last tier (top N)
-          <input id="ratio" type="number" min="0" max="150" value="40" />
+          <input id="ratio" type="number" min="0" max="1000" value="40" />
         </label>
         <button class="btn" id="start">Scan</button>
       </div>
@@ -132,7 +132,7 @@
       <div class="toolbar" id="enrichBar">
         <span>Following / followers are known only for profiles the scan opened.</span>
         <span class="grow"></span>
-        <label style="display:flex;align-items:center;gap:6px;grid-auto-flow:column">Top <input id="enrichN" type="number" min="1" max="150" value="40" /></label>
+        <label style="display:flex;align-items:center;gap:6px;grid-auto-flow:column">Top <input id="enrichN" type="number" min="1" max="1000" value="40" /></label>
         <button class="btn ghost" id="enrich">Fetch missing counts</button>
         <span id="enrichMsg"></span>
       </div>
@@ -173,7 +173,7 @@
 
     // ---- API ----
     let job = null, tab = 'rank', timer = null, sortKey = 'count', sortDir = -1;
-    async function api(path, opts) { const r = await fetch(path, opts); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.detail || r.status); return j; }
+    async function api(path, opts) { const r = await fetch(path, opts); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(Array.isArray(j.detail) ? j.detail.map(d => (d.loc || []).slice(-1) + ': ' + d.msg).join('; ') : (j.detail || r.status)); return j; }
 
     $('start').onclick = async () => {
       $('startMsg').textContent = '';
@@ -200,7 +200,7 @@
       const expect = d === 1 ? 1 : Math.min(max, d === 2 ? 21 : max);
       $('estimate').textContent = 'Kaito shows only the top 15–20 Smart Followers per account. Estimated time: about ' + minutes(expect, pace)
         + ' min' + (d > 1 ? ' for the ~' + expect + ' profiles depth ' + d + ' usually opens (up to ' + minutes(max, pace) + ' min at the max)' : '')
-        + (d > 1 && +$('ratio').value > 0 ? '. Then about ' + minutes(Math.min(+$('ratio').value, 150), pace) + ' min more to read Following/Followers of up to ' + $('ratio').value + ' SMFs from the last tier (those profiles are not scanned any deeper)' : '')
+        + (d > 1 && +$('ratio').value > 0 ? '. Then about ' + minutes(+$('ratio').value, pace) + ' min more to read Following/Followers of up to ' + $('ratio').value + ' SMFs from the last tier (those profiles are not scanned any deeper)' : '')
         + '. It pauses a bit between profiles and rests every few — that is what keeps X from freezing. Keep Chrome open and logged in to X.';
     }
     ['depth', 'max', 'pace', 'ratio'].forEach(id => $(id).addEventListener('input', updateEstimate));
