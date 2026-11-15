@@ -3,19 +3,17 @@
 Numbers (entry/TP/SL) are formatted directly from the signal in code — the AI model
 only writes the narrative context around them, so it can never mis-state a price.
 
-Vendored from /Users/aaa/Binansquare/src/signal_writer.py — unchanged except the
-signal_engine import below, which now comes straight from BOT_ROOT (see
-portal/content/pipelines.py, which puts it on sys.path) instead of a sibling module.
+Originally vendored from the standalone Binansquare bot; the engine types now come
+from the portal's own portal/engine package.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import _bot_path  # noqa: F401  (side effect: BOT_ROOT on sys.path)
 from .ai_json import generate_json
 from .text_utils import ensure_tokens, strip_markdown
-from src.signal_engine import ExitEvent, TradeSignal
+from ..engine.signal_engine import ExitEvent, TradeSignal
 
 SIGNAL_SYSTEM_PROMPT = """You are a trader with your own voice posting to Binance Square —
 not a lab report. You receive ALREADY-COMPUTED technical signal data (EMA trend, RSI, MACD,

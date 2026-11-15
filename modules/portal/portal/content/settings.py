@@ -107,6 +107,12 @@ class ContentSettings:
     pnl_card_margin_usdt: float = 10.0
     pnl_card_qr_url: str = ""
 
+    # Switches added with the in-portal config page (portal/content/runtime_config.py):
+    # the trending-topic posts have their own on/off (they run inside the hot-movers ticks),
+    # and the second account can be left out of the signals mirror without removing its key.
+    trending_topics_enabled: bool = True
+    signals_auto_acc2_enabled: bool = True
+
 
 def load_content_settings() -> ContentSettings:
     return ContentSettings(
@@ -163,4 +169,6 @@ def load_content_settings() -> ContentSettings:
         pnl_card_leverage=int(os.environ.get("PNL_CARD_LEVERAGE", "10")),
         pnl_card_margin_usdt=float(os.environ.get("PNL_CARD_MARGIN_USDT", "10")),
         pnl_card_qr_url=os.environ.get("PNL_CARD_QR_URL", ""),
+        trending_topics_enabled=_bool(os.environ.get("CONTENT_TRENDING_TOPICS_ENABLED"), default=True),
+        signals_auto_acc2_enabled=_bool(os.environ.get("CONTENT_SIGNALS_AUTO_ACC2_ENABLED"), default=True),
     )

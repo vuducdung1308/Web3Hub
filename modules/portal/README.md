@@ -24,7 +24,7 @@ WebSocket, and keeps its own history in SQLite. The bot keeps running exactly as
 - [What it does](#what-it-does)
 - [Architecture](#architecture)
 - [Prerequisites](#prerequisites)
-- [The bot dependency (`BOT_ROOT` contract)](#the-bot-dependency-bot_root-contract)
+- [The signal engine](#the-signal-engine)
 - [Step-by-step replication](#step-by-step-replication)
 - [How it works](#how-it-works)
 - [Configuration reference](#configuration-reference)
@@ -79,7 +79,7 @@ git pull
 |---|---|
 | Auto‑start on every login / reboot (macOS) | `./deploy/install-launchagent.sh` |
 | Telegram message on every detected signal | set `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` in `.env` |
-| Visualise your **own** Binansquare bot (its live positions + signals) | set `BOT_ROOT=/abs/path` in `.env` |
+| Switch the Binance Square auto‑posts on/off and tune them | open `/content` in the portal (no restart needed) |
 | Place real spot orders + track P/L | follow [docs/trading.md](docs/trading.md) |
 
 Settings live in `.env` (`cp .env.example .env`); every one has a working default — see
@@ -115,11 +115,13 @@ A deliberately light design — **one process**:
   - **price loop** (`~5 s`): one batched `GET /api/v3/ticker/24hr` for the whole
     watchlist → broadcast price/volume/%‑change.
   - **signal loop** (`~30 s`): per symbol → fetch closed candles → recompute every
-    indicator → run the bot's `compute_entry_signal` / `compute_exit_event` → update the
+    indicator → run the engine's `compute_entry_signal` / `compute_exit_event` → update the
     portal's own paper positions → persist a snapshot → broadcast indicators + any new
-    signal. Also re‑ingests the bot's `output/signals/*.txt` each pass.
-- **`portal/bot_bridge.py`** — the **only** module that reaches into the bot. Puts
-  `BOT_ROOT` on `sys.path` and re‑exports the bot's functions; adds `analyze()`
+    signal.
+- **`portal/engine/`** — the signal engine (indicators, candles, entry/exit rules, order
+  flow, backtest), part of this package.
+- **`portal/bot_bridge.py`** — facade that re‑exports the engine's functions to the rest
+  of the portal; adds `analyze()`
   (snapshot + engine‑condition diagnostics in one pass) and a parameterised
   `run_backtest()`.
 - **`portal/store.py`** — SQLite: watchlist, alert thresholds, engine‑param overrides,
@@ -155,44 +157,27 @@ fast loop for the real‑time feel.
 
 ---
 
-## The bot dependency (`BOT_ROOT` contract)
+## The signal engine
 
-**A copy of the bot's engine ships in [`bot/`](bot/)**, so `git clone` + `./run.sh` works
-with nothing else installed. `BOT_ROOT` defaults to `./bot`.
+The engine lives in [`portal/engine/`](portal/engine/) — there is no external bot checkout
+and no `BOT_ROOT`. It is plain Python with no heavy dependencies:
 
-Point `BOT_ROOT` at your **own full Binansquare checkout** to also see its live paper
-positions (`data/open_positions.json`) and pick up new signals it writes
-(`output/signals/*.txt`). The bundled copy has neither, so those two panels stay empty —
-everything else (indicators, engine diagnostics, order flow, backtest) works fully.
-
-The bundled `bot/` contains only the pure‑logic modules the portal imports — no Telegram
-tokens, no API keys, none of the bot's other pipelines. It can drift from the upstream
-bot; treat it as a pinned snapshot.
-
-Whatever you point `BOT_ROOT` at must expose this surface:
-
-**Python modules** (`<BOT_ROOT>` must be importable; it needs a `src/` package):
-
-| Import | Used for |
+| Module | Used for |
 |---|---|
-| `src.indicators` → `ema, rsi, macd, atr, adx` | recomputing indicators for display |
-| `src.price_data` → `Candle`, `fetch_klines(symbol, interval, limit)` | closed OHLCV candles, oldest‑first |
-| `src.price_watch` → `fetch_current_price(symbol)` | (reserved) |
-| `src.signal_engine` → `compute_entry_signal`, `compute_exit_event`, `SignalParams`, `DEFAULT_PARAMS`, `min_candles_required`, `MIN_CANDLES_REQUIRED`, and the module constants | entry/exit detection + diagnostics + backtest params |
-| `src.order_flow` → `get_order_flow_snapshot(symbol)` | *optional* — order‑flow panel |
-| `backtest` (root‑level) → `run_backtest(symbol, timeframe, days, params=DEFAULT_PARAMS)` | *optional* — the Backtest tab |
+| `indicators` → `ema, rsi, macd, atr, adx` | recomputing indicators for display |
+| `price_data` → `Candle`, `fetch_klines(symbol, interval, limit)` | closed OHLCV candles, oldest‑first |
+| `price_watch` → `fetch_current_price(symbol)` | current price |
+| `signal_engine` → `compute_entry_signal`, `compute_exit_event`, `SignalParams`, `DEFAULT_PARAMS`, `min_candles_required` | entry/exit detection, diagnostics, backtest params |
+| `order_flow` → `get_order_flow_snapshot(symbol)` | order‑flow panel |
+| `backtest` → `run_backtest(symbol, timeframe, days, params)` | the Backtest tab (`python -m portal.engine.backtest ETH --days 60`) |
 
-**Files** (all read‑only; the portal never writes under `BOT_ROOT`):
+Settings that used to come from the bot's `.env` are now portal settings:
+`SIGNAL_TIMEFRAME` (or `PORTAL_TIMEFRAME`, default `1h`) and `SIGNAL_COINS` (seeds the
+watchlist once; after that the watchlist is edited in the UI).
 
-| Path | Used for |
-|---|---|
-| `<BOT_ROOT>/.env` | `SIGNAL_COINS` (seeds the watchlist once), `SIGNAL_TIMEFRAME` |
-| `<BOT_ROOT>/data/open_positions.json` | the bot's live paper positions, shown on cards |
-| `<BOT_ROOT>/output/signals/*.txt` | signal history — backfilled, then re‑scanned each pass. Filenames must match `SYMBOL_(entry\|exit)_YYYYMMDD_HHMMSS.txt` (timestamp is treated as **system local time**) |
-| `<BOT_ROOT>/logs/*.log` | bot‑health fallback |
-
-If `src.order_flow` or `backtest` is missing, those two features disable themselves and
-the rest of the portal works.
+Optional legacy input: files from the retired standalone bot dropped into
+`data/legacy_bot/` (`open_positions.json`, `signals/*.txt`) are still picked up; normally
+that folder does not exist.
 
 ---
 

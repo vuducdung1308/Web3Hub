@@ -3,15 +3,14 @@ EMA20/50/200 + key levels, laid out like a trading-desk analysis card:
 framed border, header with OHLC + bias, right-hand info panel, shaded risk/reward
 zones, pill level labels, volume subpanel, footer.
 
-Everything plotted is real data from src/price_data + src/indicators. The levels
+Everything plotted is real data from engine/price_data + engine/indicators. The levels
 drawn are exactly the ones in the post text — no synthetic prices.
 
   generate_signal_chart(signal, ...)  -> entry / invalidation / target lines + zones
   generate_market_chart(snap,   ...)  -> 20-bar high / low lines (no trade)
 
-Vendored from /Users/aaa/Binansquare/src/chart_generator.py — unchanged except the
-src.* imports below, which resolve via BOT_ROOT on sys.path (see ._bot_path) instead
-of sibling modules in the same package.
+Originally vendored from the standalone Binansquare bot; the engine imports now come
+from the portal's own portal/engine package.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import Any, Optional
 
 import matplotlib
 
@@ -29,12 +28,8 @@ import mplfinance as mpf
 import pandas as pd
 from matplotlib.patches import FancyBboxPatch
 
-from . import _bot_path  # noqa: F401  (side effect: BOT_ROOT on sys.path)
-from src.price_data import Candle
-from src.signal_engine import TradeSignal
-
-if TYPE_CHECKING:  # only the (unused) market-read chart needs it; older bundled engines lack it
-    from src.signal_engine import MarketSnapshot
+from ..engine.price_data import Candle
+from ..engine.signal_engine import TradeSignal
 
 CANDLES_ON_CHART = 96
 GREEN, RED, GOLD, BLUE = "#2ebd85", "#f6465d", "#f0b90b", "#4a90e2"
@@ -350,7 +345,7 @@ def generate_signal_chart(signal: TradeSignal, candles: list[Candle], out_path: 
     return _render(candles, m, out_path)
 
 
-def generate_market_chart(snap: MarketSnapshot, candles: list[Candle], out_path: Path) -> Path:
+def generate_market_chart(snap: Any, candles: list[Candle], out_path: Path) -> Path:
     d = _decimals_for(snap.price)
     tail = candles[-CANDLES_ON_CHART:]
     o, hi, lo, c = tail[-1].open, tail[-1].high, tail[-1].low, tail[-1].close

@@ -167,16 +167,21 @@ def _portal_metrics(m: Dict[str, Any]) -> Dict[str, Any]:
     except Exception:
         metrics.append({"label": "Square posts", "value": "unavailable"})
     try:
+        from .content.runtime_config import effective
         from .content.schedule_state import get_last_run
         from .content.settings import load_content_settings
-        cfg = load_content_settings()
-        for name, interval in (("hot_movers", cfg.hot_movers_interval_hours * 3600),
-                               ("hot_movers_acc2", cfg.hot_movers_2_interval_hours * 3600),
-                               ("signals_auto", cfg.signals_auto_interval_minutes * 60)):
+        cfg = effective(load_content_settings())  # .env + the overrides saved from /content
+        for name, on, interval in (
+                ("hot_movers", cfg.hot_movers_enabled, cfg.hot_movers_interval_hours * 3600),
+                ("hot_movers_acc2", cfg.hot_movers_2_enabled and bool(cfg.binance_square_api_key_2), cfg.hot_movers_2_interval_hours * 3600),
+                ("signals_auto", cfg.signals_auto_enabled, cfg.signals_auto_interval_minutes * 60)):
             last = get_last_run(name)
-            if last:
-                metrics.append({"label": f"Next {name.replace('_', ' ')}", "value": _in(last + interval)})
-        metrics.append({"label": "Mode", "value": f"trade {os.environ.get('TRADE_MODE', '?')} · content {'dry-run' if cfg.dry_run else 'LIVE'}"})
+            label = f"Next {name.replace('_', ' ')}"
+            if not (cfg.enabled and on):
+                metrics.append({"label": label, "value": "off"})
+            elif last:
+                metrics.append({"label": label, "value": _in(max(last + interval, time.time()))})
+        metrics.append({"label": "Mode", "value": f"trade {os.environ.get('TRADE_MODE', '?')} · content {('dry-run' if cfg.dry_run else 'LIVE') if cfg.enabled else 'OFF'}"})
     except Exception:
         pass
     try:

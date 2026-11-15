@@ -150,7 +150,7 @@ class Poller:
         self.store = store
         self.hub = hub
         self.trading = trading  # TradingService | None — enables auto-execute on signals
-        self.content = content  # ContentSettings | None — enables the Square auto-post pipelines
+        self._content_base = content  # ContentSettings from .env (None = content subsystem unavailable)
         self._tasks: List[asyncio.Task] = []
         self._last_snapshot_at: Dict[str, float] = {}
         self._auto_pending: Dict[str, dict] = {}  # symbol -> scheduled auto order
@@ -159,6 +159,13 @@ class Poller:
         # once the first full pass finishes; genuinely new signals after that notify.
         self._notify_armed = False
 
+    @property
+    def content(self):
+        """The .env content settings with the portal-UI overrides applied (re-read when
+        data/content/config.json changes, so UI edits apply without a restart)."""
+        from .content.runtime_config import effective
+        return effective(self._content_base)
+
     def start(self) -> None:
         self._tasks = [
             asyncio.create_task(self._price_loop(), name="portal-price-loop"),
@@ -166,17 +173,13 @@ class Poller:
         ]
         if self.trading is not None:
             self._tasks.append(asyncio.create_task(self._auto_loop(), name="portal-auto-loop"))
-        if self.content is not None and self.content.enabled:
-            if self.content.news_enabled:
-                self._tasks.append(asyncio.create_task(self._news_loop(), name="portal-content-news-loop"))
-            if self.content.hot_movers_enabled:
-                self._tasks.append(asyncio.create_task(self._hot_movers_loop(), name="portal-content-hotmovers-loop"))
-            if self.content.binance_square_api_key_2 and self.content.hot_movers_2_enabled:
+        if self._content_base is not None:
+            # Every pipeline loop always runs; each tick re-reads the live config and does
+            # nothing while that pipeline (or the master switch) is off, so toggling it on
+            # in the portal UI works without a restart.
+            for name, stagger in (("news", 20), ("hot_movers", 40), ("hot_movers_acc2", 50), ("signals_auto", 60)):
                 self._tasks.append(asyncio.create_task(
-                    self._hot_movers_acc2_loop(), name="portal-content-hotmovers-acc2-loop"
-                ))
-            if self.content.signals_auto_enabled:
-                self._tasks.append(asyncio.create_task(self._signals_auto_loop(), name="portal-content-signalsauto-loop"))
+                    self._scheduled_loop(name, stagger), name=f"portal-content-{name}-loop"))
 
     async def stop(self) -> None:
         for t in self._tasks:
@@ -406,60 +409,61 @@ class Poller:
     # off the event loop via to_thread. Import is lazy so the core portal (trading/signals)
     # never needs matplotlib/mplfinance/openai/etc. installed just because they exist.
 
-    async def _persisted_loop(self, name: str, interval_sec: int, initial_stagger: int, fn, *args) -> None:
-        """Runs fn(*args) every interval_sec, off the event loop, logging the result —
-        but resuming from where the LAST run (recorded in data/content/loop_state.json)
-        left off rather than from zero, so a portal restart doesn't reset the interval
-        clock. Without this, e.g. a "post every 6h" pipeline would fire again ~1 minute
-        after every restart — invisible normally, but very noticeable during active
-        development where the portal restarts often (that's exactly what happened to
-        hot_movers_acc2 earlier: several posts within an hour instead of one per 6h)."""
-        from .content.schedule_state import get_last_run, set_last_run
-        import time
+    # (enabled?, interval seconds, pipelines.run_* name) per content loop, from live config.
+    _CONTENT_LOOPS = {
+        "news": (lambda c: c.news_enabled, lambda c: c.news_interval_hours * 3600, "run_news"),
+        "hot_movers": (lambda c: c.hot_movers_enabled, lambda c: c.hot_movers_interval_hours * 3600, "run_hot_movers"),
+        "hot_movers_acc2": (
+            lambda c: bool(c.binance_square_api_key_2) and c.hot_movers_2_enabled,
+            lambda c: c.hot_movers_2_interval_hours * 3600, "run_hot_movers_acc2"),
+        "signals_auto": (
+            lambda c: c.signals_auto_enabled, lambda c: c.signals_auto_interval_minutes * 60, "run_signals_auto"),
+    }
 
+    def content_schedule(self, name: str) -> dict:
+        """Live view of one content loop for the UI: enabled?, interval, last/next run."""
+        from .content.schedule_state import get_last_run
+        cfg = self.content
+        enabled_fn, interval_fn, _ = self._CONTENT_LOOPS[name]
         last = get_last_run(name)
-        wait = initial_stagger if last is None else max(initial_stagger, interval_sec - (time.time() - last))
-        await asyncio.sleep(wait)
+        interval = max(60, interval_fn(cfg))
+        active = bool(cfg.enabled and enabled_fn(cfg))
+        return {"active": active, "interval_sec": interval, "last_run": last,
+                "next_run": (max(last + interval, time.time()) if last else None) if active else None}
+
+    async def _scheduled_loop(self, name: str, initial_stagger: int) -> None:
+        """Runs one content pipeline whenever it is due, off the event loop.
+
+        Due = enabled AND (interval elapsed since the LAST run, recorded in
+        data/content/loop_state.json) — so a portal restart doesn't reset the clock and
+        re-fire everything. The first ever run waits `initial_stagger` seconds so the four
+        pipelines don't hit the network at the same instant. Config is re-read each
+        tick, so interval/enable changes from the portal UI apply within ~15 s.
+        """
+        from .content import pipelines
+        from .content.schedule_state import get_last_run, set_last_run
+
+        enabled_fn, interval_fn, runner = self._CONTENT_LOOPS[name]
+        started = time.time()
         while True:
+            await asyncio.sleep(15)
+            cfg = self.content
+            if cfg is None or not (cfg.enabled and enabled_fn(cfg)):
+                continue
+            now = time.time()
+            if now - started < initial_stagger:
+                continue
+            last = get_last_run(name)
+            if last is not None and now - last < max(60, interval_fn(cfg)):
+                continue
             try:
-                note = await asyncio.to_thread(fn, *args)
+                note = await asyncio.to_thread(getattr(pipelines, runner), cfg, self.telegram)
                 log.info("content/%s: %s", name, note)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 log.exception("content/%s pipeline error", name)
             set_last_run(name, time.time())
-            await asyncio.sleep(interval_sec)
-
-    async def _news_loop(self) -> None:
-        from .content.pipelines import run_news
-        await self._persisted_loop(
-            "news", max(60, self.content.news_interval_hours * 3600), 20, run_news, self.content, self.telegram
-        )
-
-    async def _hot_movers_loop(self) -> None:
-        """Each tick (HOT_MOVERS_INTERVAL_HOURS, default 4h) tries a fresh Square
-        trending-topic post first (run_hot_movers's own _try_trending_topic call) and
-        only falls back to a Top gainers/losers post when every trending candidate is
-        already posted-today or not crypto-relevant."""
-        from .content.pipelines import run_hot_movers
-        await self._persisted_loop(
-            "hot_movers", max(60, self.content.hot_movers_interval_hours * 3600), 40,
-            run_hot_movers, self.content, self.telegram,
-        )
-
-    async def _hot_movers_acc2_loop(self) -> None:
-        """Independent schedule for the second Square account — its own interval
-        (HOT_MOVERS_2_INTERVAL_HOURS), same trending-topic-first / hot_movers-fallback
-        behavior as _hot_movers_loop, sharing the same per-hashtag dedupe so the two
-        accounts never cover the same trending topic twice. The hot_movers fallback
-        content itself is a fresh Top gainers/losers snapshot each time (not a mirror of
-        the primary account's post, since the two intervals drift apart)."""
-        from .content.pipelines import run_hot_movers_acc2
-        await self._persisted_loop(
-            "hot_movers_acc2", max(60, self.content.hot_movers_2_interval_hours * 3600), 50,
-            run_hot_movers_acc2, self.content, self.telegram,
-        )
 
     async def _maybe_post_watchlist_signal(self, engine_signal, candles) -> None:
         """A fresh entry on the portal's own fixed watchlist -> post it to Square
@@ -475,13 +479,6 @@ class Poller:
             log.info("content/signals_auto (watchlist): %s", note)
         except Exception:
             log.exception("content/signals_auto watchlist-triggered post failed")
-
-    async def _signals_auto_loop(self) -> None:
-        from .content.pipelines import run_signals_auto
-        await self._persisted_loop(
-            "signals_auto", max(60, self.content.signals_auto_interval_minutes * 60), 60,
-            run_signals_auto, self.content, self.telegram,
-        )
 
     async def _ingest_bot_signals(self) -> None:
         """Pick up entries/exits the bot itself wrote to output/signals/*.txt after the

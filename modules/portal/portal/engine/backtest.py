@@ -1,5 +1,5 @@
 """Backtest the exact production signal logic (compute_entry_signal / compute_exit_event
-from src/signal_engine.py — no separate reimplementation) against historical candles.
+from signal_engine.py — no separate reimplementation) against historical candles.
 
 Walks forward causally: at each step only candles up to that point are visible, so
 this cannot suffer the look-ahead bug we just fixed in price_data.py.
@@ -12,7 +12,7 @@ a system independent of position size.
 
 Usage:
     python backtest.py BTC --days 30
-    python backtest.py ETH --days 60 --timeframe 1h
+    python -m portal.engine.backtest ETH --days 60 --timeframe 1h
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 
-from src.price_data import fetch_klines_history
-from src.signal_engine import (
+from .price_data import fetch_klines_history
+from .signal_engine import (
     DEFAULT_PARAMS,
     SignalParams,
     compute_entry_signal,

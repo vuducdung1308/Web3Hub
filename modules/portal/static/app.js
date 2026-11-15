@@ -60,42 +60,11 @@ async function boot() {
   renderGrid();
   loadFeed();
   connectWS();
-  refreshBotHealth();
-  setInterval(refreshBotHealth, 60000);
   refreshTradeBadge();
   setInterval(refreshTradeBadge, 15000);
 }
 
 // ---------------- bot health strip ----------------
-function _ageStr(s) {
-  if (s == null) return "–";
-  if (s < 90) return Math.round(s) + "s";
-  if (s < 5400) return Math.round(s / 60) + "m";
-  return Math.round(s / 3600) + "h";
-}
-async function refreshBotHealth() {
-  try {
-    const h = await fetch("/api/bot-health").then((r) => r.json());
-    const dot = { ok: "🟢", warn: "🟡", idle: "🟡", down: "🔴", crashed: "🔴", unknown: "⚪" };
-    const parts = Object.entries(h.agents).map(([name, a]) => `${dot[a.status] || "⚪"}${name}`);
-    const el = $("#botHealth");
-    el.textContent = "bot: " + parts.join(" ");
-    el.title =
-      "Bot schedulers (source: launchctl, falls back to log mtime)\n" +
-      "🟢 running OK · 🟡 running, but the last run ended badly / can't confirm · 🔴 not running · ⚪ unknown\n\n" +
-      Object.entries(h.agents)
-        .map(([n, a]) => {
-          const lc = a.launchctl
-            ? `pid ${a.launchctl.pid ?? "-"}, last exit ${a.launchctl.last_exit}`
-            : "not in launchctl";
-          return `${n}: ${a.status} (${a.source}) — ${lc} — log ${_ageStr(a.age_sec)} ago`;
-        })
-        .join("\n");
-  } catch (e) {
-    $("#botHealth").textContent = "bot: ?";
-  }
-}
-
 // ---------------- websocket ----------------
 let ws, wsRetry = 0;
 function connectWS() {

@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Square content · Web3Hub</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <style>
+    :root { --radius: 14px; --acc: #f0b90b; }
+    body { background: radial-gradient(1200px 500px at 20% -10%, rgba(240,185,11,.07), transparent 60%), var(--bg); min-height: 100vh; }
+    [hidden] { display: none !important; }
+    .top { display: flex; align-items: center; gap: 14px; padding: 16px 28px; border-bottom: 1px solid var(--border); background: rgba(13,17,23,.8); backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
+    .logo { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: linear-gradient(135deg, #f0b90b, #f6465d); font-size: 18px; }
+    .brand h1 { margin: 0; font-size: 17px; } .brand small { color: var(--muted); font-size: 12px; }
+    .grow { flex: 1; }
+    .back { color: var(--text); text-decoration: none; border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; background: var(--panel); }
+    .back:hover { border-color: var(--accent); }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 24px 28px 60px; display: grid; gap: 18px; }
+    .panel { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; min-width: 0; }
+    .phead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .phead h2 { margin: 0; font-size: 15px; }
+    .chip { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 3px 11px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); }
+    .chip.ok { color: var(--good); border-color: rgba(63,185,80,.35); } .chip.warn { color: var(--warn); border-color: rgba(210,153,34,.45); } .chip.bad { color: var(--bad); border-color: rgba(248,81,73,.45); }
+    .blurb { color: var(--muted); font-size: 12.5px; line-height: 1.55; margin: 8px 0 0; }
+    .sched { color: var(--muted); font-size: 12px; margin: 8px 0 0; font-variant-numeric: tabular-nums; }
+    .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px 16px; margin-top: 16px; }
+    .f { display: grid; gap: 5px; min-width: 0; align-content: start; }
+    .f > span { color: var(--muted); font-size: 12px; }
+    .f input[type=text], .f input[type=number], .f select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; font: inherit; font-size: 13.5px; }
+    .f input.dirty, .f select.dirty { border-color: var(--acc); }
+    .f .help { color: var(--muted); font-size: 11px; line-height: 1.4; opacity: .85; }
+    .f .def { color: var(--muted); font-size: 11px; } .f .def a { color: var(--accent); cursor: pointer; margin-left: 6px; }
+    .boolrow { display: flex; align-items: center; gap: 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; }
+    .boolrow.dirty { border-color: var(--acc); }
+    .sw { position: relative; width: 38px; height: 22px; flex: none; }
+    .sw input { position: absolute; inset: 0; opacity: 0; cursor: pointer; margin: 0; z-index: 1; width: 100%; height: 100%; }
+    .sw i { position: absolute; inset: 0; border-radius: 999px; background: #30363d; transition: background .15s; }
+    .sw i::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; }
+    .sw input:checked + i { background: var(--good); } .sw input:checked + i::after { transform: translateX(16px); }
+    .sw.danger input:checked + i { background: var(--bad); }
+    .sw input:disabled { cursor: default; } .sw input:disabled + i { opacity: .5; }
+    .foot { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+    .btn { color: #1b1400; background: var(--acc); border: 0; border-radius: 9px; padding: 9px 18px; font: inherit; font-weight: 700; cursor: pointer; }
+    .btn:disabled { opacity: .4; cursor: default; } .btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--border); font-weight: 500; }
+    .msg { font-size: 12.5px; color: var(--muted); } .msg.err { color: var(--bad); } .msg.okk { color: var(--good); }
+    .banner { border: 1px solid rgba(248,81,73,.5); background: rgba(248,81,73,.08); border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.6; }
+    .banner.live { border-color: rgba(210,153,34,.5); background: rgba(210,153,34,.08); }
+    @media (max-width: 760px) { .wrap { padding: 16px; } .top { padding: 12px 16px; } .brand small { display: none; } }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <div class="logo">📣</div>
+    <div class="brand"><h1>Square content</h1><small>Switch the auto-posts on or off and tune them — changes apply within seconds, no restart</small></div>
+    <div class="grow"></div>
+    <a class="back" href="/">Signals</a>
+    <a class="back" href="/hub">← Hub</a>
+  </div>
+
+  <div class="wrap" id="root"><div class="msg">Loading…</div></div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+    async function api(path, opts) {
+      const r = await fetch(path, opts); const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(Array.isArray(j.detail) ? j.detail.map(d => d.msg).join('; ') : (j.detail || r.status));
+      return j;
+    }
+    const HDR = { 'Content-Type': 'application/json', 'X-Hub-Action': 'content-config' };
+    const put = values => api('/api/content/config', { method: 'PUT', headers: HDR, body: JSON.stringify({ values }) });
+    const reset = key => api('/api/content/config/' + key, { method: 'DELETE', headers: HDR });
+
+    let cfg = null;
+    const dirty = new Set();
+
+    function ago(ts) { if (!ts) return 'never'; const s = Math.max(0, Date.now() / 1000 - ts); return s < 90 ? Math.round(s) + ' s ago' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 172800 ? (s / 3600).toFixed(1) + ' h ago' : Math.round(s / 86400) + ' days ago'; }
+    function inn(ts) { const s = ts - Date.now() / 1000; if (s <= 20) return 'any moment'; return 'in ' + (s < 5400 ? Math.round(s / 60) + ' min' : (s / 3600).toFixed(1) + ' h'); }
+    function show(v) { return Array.isArray(v) ? v.join(',') : typeof v === 'boolean' ? (v ? 'on' : 'off') : String(v); }
+
+    const master = () => cfg.groups[0].fields.find(f => f.key === 'enabled').value;
+    const dry = () => cfg.groups[0].fields.find(f => f.key === 'dry_run').value;
+
+    function control(f, onChange) {
+      let input, wrap;
+      if (f.type === 'bool') {
+        wrap = el('div', 'boolrow'); const sw = el('label', 'sw' + (f.danger ? ' danger' : ''));
+        input = el('input'); input.type = 'checkbox'; input.checked = !!f.value; sw.append(input, el('i'));
+        wrap.append(sw, el('span', null, f.value ? 'On' : 'Off'));
+        input.onchange = () => { wrap.lastChild.textContent = input.checked ? 'On' : 'Off'; onChange(input.checked, wrap); };
+        return { node: wrap, input, get: () => input.checked, mark: d => wrap.classList.toggle('dirty', d) };
+      }
+      if (f.type === 'select') {
+        input = el('select'); f.choices.forEach(c => { const o = el('option', null, c); o.value = c; input.append(o); }); input.value = f.value;
+      } else {
+        input = el('input'); input.type = (f.type === 'int' || f.type === 'float') ? 'number' : 'text';
+        if (f.type !== 'str' && f.type !== 'list') { input.min = f.min; input.max = f.max; input.step = f.type === 'int' ? 1 : 'any'; }
+        input.value = Array.isArray(f.value) ? f.value.join(',') : f.value;
+      }
+      input.oninput = input.onchange = () => onChange(null, input);
+      const get = () => (f.type === 'int' || f.type === 'float') ? (input.value === '' ? NaN : +input.value) : input.value;
+      return { node: input, input, get, mark: d => input.classList.toggle('dirty', d) };
+    }
+
+    function fieldBox(f, ctl) {
+      const box = el('div', 'f'); box.append(el('span', null, f.label), ctl.node);
+      if (f.help) box.append(el('div', 'help', f.help));
+      if (f.overridden) {
+        const d = el('div', 'def', '.env default: ' + show(f.default)); const a = el('a', null, 'reset');
+        a.onclick = async () => { try { cfg = await reset(f.key); render(); } catch (e) { alert(e.message); } };
+        d.append(a); box.append(d);
+      }
+      return box;
+    }
+
+    // Switches that must apply immediately (and ask first when they make the portal post for real).
+    async function applyNow(f, value, rollback) {
+      if (f.key === 'dry_run' && value === false && !confirm('Turn OFF dry run?\n\nFrom now on the enabled pipelines will POST FOR REAL to Binance Square.')) { rollback(); return; }
+      if (f.key === 'enabled' && value === true && !dry() && !confirm('Turn ON auto-posting?\n\nDry run is OFF, so the enabled pipelines will post for real.')) { rollback(); return; }
+      try { cfg = await put({ [f.key]: value }); render(); } catch (e) { alert(e.message); rollback(); }
+    }
+
+    function pipelineChip(group) {
+      const s = group.pipeline ? cfg.schedules[group.pipeline] : null;
+      const on = group.fields.find(f => f.primary);
+      if (!on) return null;
+      if (!on.value) return ['Off', ''];
+      if (!master()) return ['On — waiting for master switch', 'warn'];
+      if (s && !s.active) return ['On — account 2 key missing', 'warn'];
+      return dry() ? ['Dry run', 'warn'] : ['Running', 'ok'];
+    }
+
+    function schedText(group) {
+      const s = group.pipeline ? cfg.schedules[group.pipeline] : null;
+      if (!s) return '';
+      return 'Last run: ' + ago(s.last_run) + (s.active && s.next_run ? ' · next ' + inn(s.next_run) : '');
+    }
+
+    function render() {
+      dirty.clear(); const root = $('root'); root.replaceChildren();
+      // ---- overview ----
+      const ov = el('div', 'panel'); const h = el('div', 'phead'); h.append(el('h2', null, 'Overview'));
+      const chip = (t, c) => el('span', 'chip ' + c, t);
+      h.append(chip(master() ? 'Auto-posting ON' : 'Auto-posting OFF', master() ? 'ok' : ''),
+               chip(dry() ? 'DRY RUN — nothing is posted' : 'LIVE — posting for real', dry() ? 'warn' : 'bad'),
+               chip('Account 1 ' + (cfg.accounts.acc1 ? 'connected' : 'key missing'), cfg.accounts.acc1 ? 'ok' : 'bad'),
+               chip('Account 2 ' + (cfg.accounts.acc2 ? 'connected' : 'not set'), cfg.accounts.acc2 ? 'ok' : ''),
+               chip('Gemini key ' + (cfg.keys.gemini ? '✓' : '✗'), cfg.keys.gemini ? 'ok' : 'warn'),
+               chip('OpenAI key ' + (cfg.keys.openai ? '✓' : '✗'), cfg.keys.openai ? '' : ''));
+      ov.append(h);
+      ov.append(el('p', 'blurb', 'API keys stay in the .env file (never shown here). Everything on this page is saved to data/content/config.json and overrides .env. “reset” under a field goes back to the .env value.'));
+      root.append(ov);
+      if (!dry() && master()) { const b = el('div', 'banner live', 'LIVE: the enabled pipelines below publish to Binance Square for real.'); root.append(b); }
+
+      cfg.groups.forEach(g => {
+        const p = el('div', 'panel'); const head = el('div', 'phead'); head.append(el('h2', null, g.title));
+        const ch = pipelineChip(g); let chipEl = null;
+        if (ch) { chipEl = el('span', 'chip ' + ch[1], ch[0]); head.append(chipEl); }
+        head.append(el('div', 'grow'));
+        const primary = g.fields.find(f => f.primary);
+        if (primary) {
+          const c = control(primary, (v) => applyNow(primary, v, () => render())); head.append(c.node);
+        }
+        p.append(head);
+        if (g.blurb) p.append(el('p', 'blurb', g.blurb));
+        const st = g.pipeline ? el('div', 'sched', schedText(g)) : null; if (st) { st.dataset.pipe = g.pipeline; p.append(st); }
+
+        const grid = el('div', 'fields'); const ctls = [];
+        g.fields.filter(f => !f.primary).forEach(f => {
+          const isGeneralToggle = g.id === 'general' && (f.key === 'enabled' || f.key === 'dry_run');
+          const c = control(f, isGeneralToggle ? (v) => applyNow(f, v, () => render()) : () => refreshDirty());
+          ctls.push([f, c]); grid.append(fieldBox(f, c));
+        });
+        const save = el('button', 'btn', 'Save'), msg = el('span', 'msg'); save.disabled = true;
+        function changed() { return ctls.filter(([f, c]) => f.type !== 'bool' || !(g.id === 'general' && (f.key === 'enabled' || f.key === 'dry_run'))).filter(([f, c]) => { const v = c.get(); return Array.isArray(f.value) ? v !== f.value.join(',') : v !== f.value; }); }
+        function refreshDirty() { const ch = changed(); ctls.forEach(([f, c]) => c.mark(ch.some(([ff]) => ff === f))); save.disabled = !ch.length; msg.textContent = ''; msg.className = 'msg'; }
+        save.onclick = async () => {
+          const values = {}; changed().forEach(([f, c]) => values[f.key] = c.get());
+          for (const [k, v] of Object.entries(values)) if (typeof v === 'number' && Number.isNaN(v)) { msg.textContent = 'Fill in every number.'; msg.className = 'msg err'; return; }
+          save.disabled = true; msg.textContent = 'Saving…';
+          try { cfg = await put(values); render();  }
+          catch (e) { msg.textContent = e.message; msg.className = 'msg err'; save.disabled = false; }
+        };
+        if (ctls.length) { p.append(grid); const foot = el('div', 'foot'); foot.append(save, msg); p.append(foot); }
+        root.append(p);
+      });
+    }
+
+    async function load() {
+      try { cfg = await api('/api/content/config'); render(); }
+      catch (e) { $('root').replaceChildren(el('div', 'banner', 'Could not load the content settings: ' + e.message)); }
+    }
+    // Keep the last/next-run lines fresh without touching fields the user is editing.
+    setInterval(async () => {
+      if (!cfg || document.querySelector('.dirty')) return;
+      try { cfg = await api('/api/content/config'); document.querySelectorAll('.sched[data-pipe]').forEach(n => { const g = cfg.groups.find(x => x.pipeline === n.dataset.pipe); if (g) n.textContent = schedText(g); }); } catch (_) {}
+    }, 15000);
+    load();
+  </script>
+</body>
+</html>

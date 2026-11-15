@@ -1,48 +1,34 @@
-"""The only module that reaches into the existing bot codebase.
+"""Facade over the signal engine (portal/engine/) for the rest of the portal.
 
-It puts BOT_ROOT on sys.path and re-exports the bot's *unchanged* functions:
+The engine lives inside this package now — there is no external bot checkout:
 
-  - src.price_data.fetch_klines        (closed candles, oldest-first)
-  - src.signal_engine.compute_entry_signal / compute_exit_event / MIN_CANDLES_REQUIRED
-  - src.indicators.{ema,rsi,macd,atr,adx}
-  - src.price_watch.fetch_current_price
-  - src.order_flow.get_order_flow_snapshot
+  - engine.price_data.fetch_klines        (closed candles, oldest-first)
+  - engine.signal_engine.compute_entry_signal / compute_exit_event / SignalParams
+  - engine.indicators.{ema,rsi,macd,atr,adx}
+  - engine.price_watch.fetch_current_price
+  - engine.order_flow.get_order_flow_snapshot
+  - engine.backtest.run_backtest
 
-Nothing here mutates bot state. The bot's own data/open_positions.json is read
-read-only for display; the portal keeps its own paper positions in SQLite.
+Everything the rest of the portal needs from the engine is re-exported from here.
+The portal keeps its own paper positions in SQLite.
 
 `indicator_snapshot()` is the one piece of new logic: it computes the current value
-of every indicator the bot uses, for display even when no trade signal fires. It calls
-the bot's public src/indicators.py functions directly (same math the engine's private
-_Indicators helper runs) so it stays correct if the engine internals change.
+of every indicator the engine uses, for display even when no trade signal fires. It calls
+the public indicator functions directly (same math the engine's private _Indicators
+helper runs) so it stays correct if the engine internals change.
 """
 
 from __future__ import annotations
 
 import json
-import sys
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .settings import load_portal_settings
-
-_S = load_portal_settings()
-if str(_S.bot_root) not in sys.path:
-    sys.path.insert(0, str(_S.bot_root))
-
-# Make the bot's own .env visible (SIGNAL_TIMEFRAME etc.) before importing src.config.
-try:  # pragma: no cover - trivial
-    from dotenv import load_dotenv
-
-    load_dotenv(_S.bot_root / ".env")
-except Exception:
-    pass
-
-from src.indicators import adx, atr, ema, macd, rsi  # noqa: E402
-from src.price_data import Candle, fetch_klines  # noqa: E402
-from src.price_watch import fetch_current_price  # noqa: E402
-from src.signal_engine import (  # noqa: E402
+from .engine.indicators import adx, atr, ema, macd, rsi
+from .engine.price_data import Candle, fetch_klines
+from .engine.price_watch import fetch_current_price
+from .engine.signal_engine import (
     MIN_CANDLES_REQUIRED,
     ADX_TREND_CEILING,
     ADX_TREND_THRESHOLD,
@@ -65,17 +51,20 @@ from src.signal_engine import (  # noqa: E402
 )
 
 try:
-    from src.order_flow import get_order_flow_snapshot  # noqa: E402
+    from .engine.order_flow import get_order_flow_snapshot
 except Exception:  # order_flow pulls extra endpoints; treat as optional
     get_order_flow_snapshot = None  # type: ignore
 
 try:
-    import backtest as _bot_backtest  # noqa: E402  (script at the bot root)
+    from .engine import backtest as _bot_backtest
 except Exception:
     _bot_backtest = None  # type: ignore
 
-BOT_OPEN_POSITIONS_FILE = _S.bot_root / "data" / "open_positions.json"
-BOT_SIGNALS_DIR = _S.bot_root / "output" / "signals"
+# Legacy inputs from the retired standalone bot (kept only so old history still loads if
+# someone drops files here; both are optional and normally absent).
+_LEGACY = Path(__file__).resolve().parent.parent / "data" / "legacy_bot"
+BOT_OPEN_POSITIONS_FILE = _LEGACY / "open_positions.json"
+BOT_SIGNALS_DIR = _LEGACY / "signals"
 
 __all__ = [
     "Candle",

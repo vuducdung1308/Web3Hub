@@ -17,13 +17,13 @@ from pydantic import BaseModel
 
 from . import bot_bridge as bb
 from .backfill import parse_signals_dir
-from .bot_health import bot_health
 from .chartlab import analyze_chart
 from .hub import router as hub_router
 from .smf import router as smf_router
 from .market import klines_raw, symbol_exists
 from .poller import Hub, Poller
-from .settings import bot_watchlist, load_portal_settings
+from .content_admin import build_router as build_content_router
+from .settings import default_watchlist, load_portal_settings
 from .store import DEFAULT_ALERT_CONFIG, Store
 from .trading import TradingService, load_trading_config
 
@@ -55,7 +55,7 @@ poller = Poller(settings, store, hub, trading, content_settings)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     store.seed_alert_defaults()
-    store.seed_watchlist(bot_watchlist(settings.bot_root))
+    store.seed_watchlist(default_watchlist())
 
     if not store.has_backfill():
         rows = parse_signals_dir(bb.BOT_SIGNALS_DIR)
@@ -70,8 +70,8 @@ async def lifespan(_app: FastAPI):
     hub.seed_spark(store)
     poller.start()
     log.info(
-        "Portal up on http://%s:%d  | bot_root=%s tf=%s watch=%s",
-        settings.host, settings.port, settings.bot_root, settings.timeframe,
+        "Portal up on http://%s:%d  | tf=%s watch=%s",
+        settings.host, settings.port, settings.timeframe,
         ",".join(store.watchlist_symbols()),
     )
     log.info(
@@ -92,20 +92,23 @@ async def lifespan(_app: FastAPI):
             "Auto-execute on signals: ENABLED (delay %ss, live %s) — arm it in the Trading panel",
             tc.auto_delay_sec, "allowed" if tc.auto_allow_live else "blocked (set TRADE_AUTO_ALLOW_LIVE=1)",
         )
-    if content_settings is not None and content_settings.enabled:
+    cs = poller.content
+    if cs is not None and cs.enabled:
         pipelines = [
             name for name, on in (
-                ("news", content_settings.news_enabled),
-                ("hot_movers", content_settings.hot_movers_enabled),
-                ("signals_auto", content_settings.signals_auto_enabled),
+                ("news", cs.news_enabled),
+                ("hot_movers", cs.hot_movers_enabled),
+                ("hot_movers_acc2", cs.hot_movers_2_enabled and bool(cs.binance_square_api_key_2)),
+                ("trending_topics", cs.trending_topics_enabled),
+                ("signals_auto", cs.signals_auto_enabled),
             ) if on
         ]
         log.info(
-            "Auto-content -> Binance Square: ENABLED %s  (dry_run=%s, language=%s)",
-            pipelines, content_settings.dry_run, content_settings.content_language,
+            "Auto-content -> Binance Square: ENABLED %s  (dry_run=%s, language=%s) — editable at /content",
+            pipelines, cs.dry_run, cs.content_language,
         )
     else:
-        log.info("Auto-content -> Binance Square: OFF (set CONTENT_ENABLED=1 in .env to enable)")
+        log.info("Auto-content -> Binance Square: OFF (switch it on at /content)")
     try:
         yield
     finally:
@@ -115,6 +118,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Binance Agent OS Signal Portal", version="1.0", lifespan=lifespan)
 app.include_router(hub_router)
 app.include_router(smf_router)
+app.include_router(build_content_router(poller))
 
 
 # ----------------------------- models -----------------------------
@@ -288,11 +292,6 @@ async def get_snapshots(symbol: str, hours: int = 48) -> dict:
     hours = max(1, min(hours, 24 * 30))
     return {"symbol": symbol.upper(),
             "rows": store.snapshots(symbol.upper(), since_hours=hours)}
-
-
-@app.get("/api/bot-health")
-async def get_bot_health() -> dict:
-    return await asyncio.to_thread(bot_health, settings.bot_root)
 
 
 @app.get("/api/trading/status")
@@ -470,6 +469,11 @@ async def index() -> FileResponse:
 @app.get("/hub")
 async def hub_page() -> FileResponse:
     return FileResponse(str(settings.static_dir / "hub.html"))
+
+
+@app.get("/content")
+async def content_page() -> FileResponse:
+    return FileResponse(str(settings.static_dir / "content.html"))
 
 
 @app.get("/smf")

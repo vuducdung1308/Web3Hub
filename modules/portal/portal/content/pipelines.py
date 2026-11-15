@@ -4,9 +4,8 @@ poller can call on a timer (see portal/poller.py's _news_loop / _hot_movers_loop
 _signals_auto_loop). Logic is unchanged from the originals; only wiring differs:
 
   - settings come from ContentSettings (this package) instead of Binansquare's own
-    Settings, plus PortalSettings for Telegram (BOT_ROOT already on sys.path via
-    ._bot_path, so `from src...` below resolves the same bot code the rest of the
-    portal already uses for signals).
+    Settings, plus PortalSettings for Telegram. The signal engine is the portal's own
+    (portal/engine), shared with the rest of the portal.
   - image/dedupe/state files live under data/content/ instead of Binansquare's data/.
   - each run_*() returns a one-line status string instead of printing to a console
     that nothing is watching.
@@ -19,7 +18,6 @@ import threading
 from pathlib import Path
 from uuid import uuid4
 
-from . import _bot_path  # noqa: F401  (side effect: BOT_ROOT on sys.path)
 from .ai_rewriter import rewrite_news_item
 from .binance_square_client import BinanceSquareClient, BinanceSquareError
 from .chart_generator import generate_signal_chart
@@ -41,8 +39,8 @@ from .text_utils import ensure_tokens
 from .trending_hashtags import fetch_trending_hashtags, fetch_trending_topics, pick_relevant_hashtags
 from .trending_topics_writer import generate_trending_topic_post
 from .watermark import add_watermark
-from src.price_data import fetch_klines
-from src.signal_engine import compute_entry_signal
+from ..engine.price_data import fetch_klines
+from ..engine.signal_engine import compute_entry_signal
 
 log = logging.getLogger("portal.content")
 
@@ -212,6 +210,8 @@ def _try_trending_topic(cfg: ContentSettings, telegram, **kwargs) -> Optional[st
     """Serialized: acc1 and acc2 loops can fire within seconds of each other, and both
     read the shared topic dedupe before either writes it — without this they pick the
     same hashtag."""
+    if not cfg.trending_topics_enabled:
+        return None  # switched off in the portal config -> straight to the top gainers/losers post
     with _TOPIC_LOCK:
         return _try_trending_topic_locked(cfg, telegram, **kwargs)
 
@@ -467,7 +467,7 @@ def _finalize_and_post(
     post_text = _with_trending_hashtags(post.body)
 
     if cfg.dry_run:
-        accounts = "acc1+acc2" if cfg.binance_square_api_key_2 else "acc1"
+        accounts = "acc1+acc2" if (cfg.binance_square_api_key_2 and cfg.signals_auto_acc2_enabled) else "acc1"
         return f"[DRY RUN] ({kind}, {accounts}) {chosen}: {post.title}"
 
     chart_path = None
@@ -483,7 +483,7 @@ def _finalize_and_post(
             acc1_images.append(pnl_card_path)
 
     results = [_post_to_square(cfg.binance_square_api_key, "acc1", post_text, acc1_images, post, kind)]
-    if cfg.binance_square_api_key_2:
+    if cfg.binance_square_api_key_2 and cfg.signals_auto_acc2_enabled:
         acc2_images = [chart_path] if chart_path else []
         results.append(_post_to_square(cfg.binance_square_api_key_2, "acc2", post_text, acc2_images, post, kind))
     summary = "; ".join(note for _, _, note in results)

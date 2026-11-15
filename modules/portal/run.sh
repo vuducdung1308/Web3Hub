@@ -15,7 +15,6 @@ source "$VENV/bin/activate"
 
 pip install -q -r requirements.txt
 
-export BOT_ROOT="${BOT_ROOT:-$(pwd)/bot}"
 export PORTAL_HOST="${PORTAL_HOST:-127.0.0.1}"
 export PORTAL_PORT="${PORTAL_PORT:-8777}"
 
@@ -30,5 +29,5 @@ if [ -n "$OLD_PID" ]; then
   sleep 1
 fi
 
-echo "· portal → http://${PORTAL_HOST}:${PORTAL_PORT}   (bot: ${BOT_ROOT})"
+echo "· portal → http://${PORTAL_HOST}:${PORTAL_PORT}"
 exec python -m portal.app

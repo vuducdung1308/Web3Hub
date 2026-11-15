@@ -32,7 +32,6 @@ def _bool(name: str, default: bool) -> bool:
 
 @dataclass(frozen=True)
 class PortalSettings:
-    bot_root: Path
     db_path: Path
     static_dir: Path
     host: str
@@ -55,27 +54,16 @@ class PortalSettings:
     telegram_bot_token: str
     telegram_chat_id: str
     # Also push signals the portal ingested from the bot's output/signals/*.txt.
-    # Leave false when BOT_ROOT points at a real bot that already sends its own.
+    # Legacy: signals from the retired standalone bot (normally none).
     telegram_include_bot_signals: bool
     # Attach a rendered candlestick PNG (entry/SL/TP lines) to each Telegram push.
     telegram_chart_image: bool
 
 
 def load_portal_settings() -> PortalSettings:
-    # Defaults to the copy of the bot's engine bundled in this repo (./bot). Point it
-    # at your own full Binansquare checkout with BOT_ROOT to track live positions/history.
-    bot_root = Path(
-        os.environ.get("BOT_ROOT", str(PORTAL_ROOT / "bot"))
-    ).expanduser().resolve()
-
-    # Pull the bot's configured timeframe as the default (its .env, read directly —
-    # importing src.config would also work but this avoids its load_dotenv side effects).
-    timeframe = os.environ.get("PORTAL_TIMEFRAME", "").strip()
-    if not timeframe:
-        timeframe = _read_bot_env(bot_root, "SIGNAL_TIMEFRAME", "1h")
+    timeframe = (os.environ.get("PORTAL_TIMEFRAME", "") or os.environ.get("SIGNAL_TIMEFRAME", "")).strip() or "1h"
 
     return PortalSettings(
-        bot_root=bot_root,
         db_path=Path(os.environ.get("PORTAL_DB", PORTAL_ROOT / "data" / "portal.db")).expanduser(),
         static_dir=PORTAL_ROOT / "static",
         host=os.environ.get("PORTAL_HOST", "127.0.0.1"),
@@ -93,19 +81,8 @@ def load_portal_settings() -> PortalSettings:
     )
 
 
-def _read_bot_env(bot_root: Path, key: str, default: str) -> str:
-    env_file = bot_root / ".env"
-    if not env_file.exists():
-        return default
-    for line in env_file.read_text().splitlines():
-        line = line.strip()
-        if line.startswith(f"{key}=") and not line.startswith("#"):
-            return line.split("=", 1)[1].strip() or default
-    return default
-
-
-def bot_watchlist(bot_root: Path) -> list[str]:
-    """The bot's SIGNAL_COINS from its .env — used only to seed the portal watchlist
-    on first run; after that the portal's SQLite copy is the source of truth."""
-    raw = _read_bot_env(bot_root, "SIGNAL_COINS", "BTC,ETH,BNB,ADA,SOL,LTC")
+def default_watchlist() -> list[str]:
+    """First-run watchlist seed (SIGNAL_COINS env, else a small default). After that the
+    portal's SQLite copy is the source of truth and is edited in the UI."""
+    raw = os.environ.get("SIGNAL_COINS", "BTC,ETH,BNB,ADA,SOL,LTC")
     return [c.strip().upper() for c in raw.split(",") if c.strip()]

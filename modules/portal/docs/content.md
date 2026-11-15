@@ -184,10 +184,10 @@ the gainers/losers post every time).
   attempt (`trending_hashtags.py`, `trending_topics_writer.py`); `pipelines.py` has the
   three `run_*()` entry points (`_try_trending_topic()` is the shared helper
   `run_hot_movers`/`run_hot_movers_acc2` each call first); `settings.py` loads
-  `ContentSettings` from `.env`; `_bot_path.py` puts `BOT_ROOT` on `sys.path` so
-  `signal_writer.py`/`chart_generator.py` can import the bot's own `src.signal_engine` /
-  `src.price_data` / `src.indicators` — the exact same engine the rest of the portal
-  already uses for signals.
+  `ContentSettings` from `.env`; `runtime_config.py` layers the values saved from the
+  portal's `/content` page (`data/content/config.json`) on top. `signal_writer.py` /
+  `chart_generator.py` use the portal's own `portal/engine` — the exact same engine
+  the rest of the portal uses for signals.
 - Scheduling: three more `asyncio` loops in `portal/poller.py` (`_news_loop`,
   `_hot_movers_loop`, `_signals_auto_loop`), next to the existing price/signal/auto
   loops — no separate process, no APScheduler, no extra LaunchAgent.
@@ -245,3 +245,15 @@ won't need to roll back, so they stop reloading on login.
 - Does not post anything while `CONTENT_DRY_RUN=1` or `CONTENT_ENABLED=0`.
 - Does not replace `main_signals.py` / `watch_positions.py` in Binansquare — those stay
   a separate, human-in-the-loop draft flow and Telegram-only exit watch, unchanged.
+
+
+## Changing settings from the portal (`/content`)
+
+Every pipeline can be switched on/off and tuned at `http://127.0.0.1:8777/content`:
+master switch, dry run, per-pipeline enable + interval + sizes, trending topics, the
+mirror to account 2, the PnL card, text/image providers. Values are saved to
+`data/content/config.json` and override `.env`; the poller re-reads them every ~15 s,
+so no restart is needed. A pipeline that is turned on and is overdue runs on the next
+tick. API keys stay in `.env` and are never shown. "reset" next to a field removes the
+override. Writes are limited to localhost and need the `X-Hub-Action: content-config`
+header.
