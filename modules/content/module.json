@@ -1,0 +1,8 @@
+{
+  "id": "content",
+  "name": "Square Content",
+  "kind": "tool",
+  "icon": "megaphone",
+  "description": "Switch the Binance Square auto-posts on or off and tune them: trading signals, hot movers, trending topics, news, PnL card. Changes apply within seconds.",
+  "ui": "/content"
+}

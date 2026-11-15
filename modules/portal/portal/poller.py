@@ -409,27 +409,9 @@ class Poller:
     # off the event loop via to_thread. Import is lazy so the core portal (trading/signals)
     # never needs matplotlib/mplfinance/openai/etc. installed just because they exist.
 
-    # (enabled?, interval seconds, pipelines.run_* name) per content loop, from live config.
-    _CONTENT_LOOPS = {
-        "news": (lambda c: c.news_enabled, lambda c: c.news_interval_hours * 3600, "run_news"),
-        "hot_movers": (lambda c: c.hot_movers_enabled, lambda c: c.hot_movers_interval_hours * 3600, "run_hot_movers"),
-        "hot_movers_acc2": (
-            lambda c: bool(c.binance_square_api_key_2) and c.hot_movers_2_enabled,
-            lambda c: c.hot_movers_2_interval_hours * 3600, "run_hot_movers_acc2"),
-        "signals_auto": (
-            lambda c: c.signals_auto_enabled, lambda c: c.signals_auto_interval_minutes * 60, "run_signals_auto"),
-    }
-
     def content_schedule(self, name: str) -> dict:
-        """Live view of one content loop for the UI: enabled?, interval, last/next run."""
-        from .content.schedule_state import get_last_run
-        cfg = self.content
-        enabled_fn, interval_fn, _ = self._CONTENT_LOOPS[name]
-        last = get_last_run(name)
-        interval = max(60, interval_fn(cfg))
-        active = bool(cfg.enabled and enabled_fn(cfg))
-        return {"active": active, "interval_sec": interval, "last_run": last,
-                "next_run": (max(last + interval, time.time()) if last else None) if active else None}
+        from .content.runtime_config import schedule
+        return schedule(self.content, name)
 
     async def _scheduled_loop(self, name: str, initial_stagger: int) -> None:
         """Runs one content pipeline whenever it is due, off the event loop.
@@ -443,7 +425,8 @@ class Poller:
         from .content import pipelines
         from .content.schedule_state import get_last_run, set_last_run
 
-        enabled_fn, interval_fn, runner = self._CONTENT_LOOPS[name]
+        from .content.runtime_config import PIPELINES
+        enabled_fn, interval_fn, runner = PIPELINES[name]
         started = time.time()
         while True:
             await asyncio.sleep(15)

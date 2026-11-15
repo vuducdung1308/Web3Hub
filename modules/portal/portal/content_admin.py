@@ -41,7 +41,7 @@ def build_router(poller) -> APIRouter:
             "groups": rc.describe(base),
             "accounts": {"acc1": bool(eff.binance_square_api_key), "acc2": bool(eff.binance_square_api_key_2)},
             "keys": {"gemini": bool(eff.gemini_api_key), "openai": bool(eff.openai_api_key)},
-            "schedules": {name: poller.content_schedule(name) for name in poller._CONTENT_LOOPS},
+            "schedules": {name: poller.content_schedule(name) for name in rc.PIPELINES},
         }
 
     @router.put("/config")

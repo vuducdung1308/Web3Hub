@@ -247,3 +247,28 @@ def describe(base: ContentSettings) -> List[Dict[str, Any]]:
             fields.append({**f, "value": getattr(eff, k), "default": getattr(base, k), "overridden": k in ov})
         groups.append({**{k: v for k, v in g.items() if k != "fields"}, "fields": fields})
     return groups
+
+
+# name -> (enabled?, interval seconds, pipelines.run_* function name). One table used by the
+# poller (to run them), the UI and the hub (to show status), so they can never disagree.
+PIPELINES = {
+    "news": (lambda c: c.news_enabled, lambda c: c.news_interval_hours * 3600, "run_news"),
+    "hot_movers": (lambda c: c.hot_movers_enabled, lambda c: c.hot_movers_interval_hours * 3600, "run_hot_movers"),
+    "hot_movers_acc2": (
+        lambda c: bool(c.binance_square_api_key_2) and c.hot_movers_2_enabled,
+        lambda c: c.hot_movers_2_interval_hours * 3600, "run_hot_movers_acc2"),
+    "signals_auto": (
+        lambda c: c.signals_auto_enabled, lambda c: c.signals_auto_interval_minutes * 60, "run_signals_auto"),
+}
+
+
+def schedule(cfg: ContentSettings, name: str) -> Dict[str, Any]:
+    """Live view of one pipeline: active?, interval, last/next run."""
+    import time
+    from .schedule_state import get_last_run
+    enabled_fn, interval_fn, _ = PIPELINES[name]
+    last = get_last_run(name)
+    interval = max(60, interval_fn(cfg))
+    active = bool(cfg.enabled and enabled_fn(cfg))
+    return {"active": active, "interval_sec": interval, "last_run": last,
+            "next_run": (max(last + interval, time.time()) if last else None) if active else None}

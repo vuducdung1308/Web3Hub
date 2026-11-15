@@ -80,12 +80,14 @@
       service: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>',
       job: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l14 8-14 8z"/></svg>',
       tool: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>',
+      megaphone: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>',
       extension: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3h4v3a2 2 0 1 0 4 0v0h3v6h-3a2 2 0 1 0 0 4h3v5H4V3h6z"/></svg>'
     };
     const TITLES = { service: 'Services', tool: 'Tools', job: 'Jobs', extension: 'Browser extensions' };
     const GOOD = ['up', 'idle', 'running', 'runs in chrome', 'ready'];
+    const NEUTRAL = ['off'];
     const BAD = ['down', 'last run failed', 'invalid'];
-    const tone = s => GOOD.includes(s.toLowerCase()) ? 'ok' : BAD.includes(s.toLowerCase()) ? 'bad' : 'warn';
+    const tone = s => GOOD.includes(s.toLowerCase()) ? 'ok' : BAD.includes(s.toLowerCase()) ? 'bad' : NEUTRAL.includes(s.toLowerCase()) ? '' : 'warn';
 
     function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
     function row(k, v, mono) { const r = el('div', 'row'); r.append(el('span', 'k', k), el('span', 'v' + (mono ? ' mono' : ''), v)); return r; }
@@ -93,7 +95,7 @@
     function card(m) {
       const c = el('div', 'card ' + m.kind);
       const head = el('div', 'head');
-      const ico = el('div', 'ico'); ico.innerHTML = ICONS[m.kind] || ICONS.service;
+      const ico = el('div', 'ico'); ico.innerHTML = ICONS[m.icon] || ICONS[m.kind] || ICONS.service;
       const t = el('div'); t.append(el('h3', null, m.name), el('small', null, m.kind));
       const pill = el('span', 'pill ' + tone(m.status)); pill.append(el('span', 'pip'), document.createTextNode(m.status));
       head.append(ico, t, el('div', 'grow'), pill);

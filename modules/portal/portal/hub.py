@@ -214,6 +214,26 @@ def _tool_status(m: Dict[str, Any]) -> Dict[str, Any]:
     return info
 
 
+def _content_card() -> Dict[str, Any]:
+    """Status + metrics of the Square auto-posting config (live, from .env + /content overrides)."""
+    from .content import runtime_config as rc
+    from .content.settings import load_content_settings
+    cfg = rc.effective(load_content_settings())
+    active = [n for n in rc.PIPELINES if rc.schedule(cfg, n)["active"]]
+    status = "off" if not cfg.enabled else ("dry run" if cfg.dry_run else "running")
+    nxt = [rc.schedule(cfg, n)["next_run"] for n in active]
+    nxt = [t for t in nxt if t]
+    metrics = [
+        {"label": "Auto-posting", "value": "OFF" if not cfg.enabled else ("DRY RUN (nothing posted)" if cfg.dry_run else "LIVE")},
+        {"label": "Pipelines on", "value": (f"{len(active)} of {len(rc.PIPELINES)}  ·  " + ", ".join(n.replace("_", " ") for n in active)) if active else f"0 of {len(rc.PIPELINES)}"},
+        {"label": "Trending topics", "value": "on" if cfg.trending_topics_enabled else "off"},
+        {"label": "Accounts", "value": "1" + (" + 2" if cfg.binance_square_api_key_2 else "")},
+    ]
+    if nxt:
+        metrics.append({"label": "Next post", "value": _in(min(nxt))})
+    return {"status": status, "metrics": metrics, "details": []}
+
+
 def _tool_metrics(m: Dict[str, Any]) -> List[Dict[str, str]]:
     data = m["_dir"] / "data"
     files = sorted(data.glob("job_*.json"), key=lambda p: p.stat().st_mtime) if data.is_dir() else []
@@ -234,7 +254,12 @@ def _describe(m: Dict[str, Any]) -> Dict[str, Any]:
         kind, lambda _m: {"status": "invalid", "details": []})(m)
     card = {"id": m["id"], "name": m.get("name", m["id"]), "kind": kind,
             "description": m.get("description", ""), "metrics": [], **status}
-    if m["id"] == "portal":
+    if m["id"] == "content":
+        try:
+            card.update(_content_card())
+        except Exception:
+            card.update(status="invalid", metrics=[{"label": "Settings", "value": "unavailable"}])
+    elif m["id"] == "portal":
         card.update(_portal_metrics(m))
     elif kind == "job":
         card["metrics"] = _job_metrics(m)
@@ -242,6 +267,8 @@ def _describe(m: Dict[str, Any]) -> Dict[str, Any]:
         card["metrics"] = _tool_metrics(m)
     if m.get("ui"):
         card["ui"] = m["ui"]
+    if m.get("icon"):
+        card["icon"] = str(m["icon"])[:20]
     return card
 
 
