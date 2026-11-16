@@ -15,12 +15,12 @@ const rnd = ([lo, hi]) => lo + Math.random() * (hi - lo);
 // Sleep in short chunks: touches an extension API (keeps the MV3 worker alive) and sends a
 // heartbeat to the hub (keeps the job from looking stalled, and picks up a Stop request).
 // Returns true if the user pressed Stop meanwhile.
-async function sleepAlive(jobId, ms) {
+async function sleepAlive(jobId, ms, base = 'jobs') {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     await sleep(Math.min(15000, Math.max(0, end - Date.now())));
     await chrome.runtime.getPlatformInfo();
-    try { if ((await hubEvent(jobId, { type: 'beat' })).stop) return true; } catch (_) { /* hub busy */ }
+    try { if ((await hubEvent(jobId, { type: 'beat' }, base)).stop) return true; } catch (_) { /* hub busy */ }
   }
   return false;
 }
@@ -40,8 +40,8 @@ async function hubGet(path) {
   return r.json();
 }
 
-async function hubEvent(jobId, body) {
-  const r = await fetch(`${HUB}/api/hub/smf/jobs/${jobId}/events`, {
+async function hubEvent(jobId, body, base = 'jobs') {
+  const r = await fetch(`${HUB}/api/hub/smf/${base}/${jobId}/events`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Hub-Action': 'smf-event' },
     body: JSON.stringify(body)
@@ -59,13 +59,13 @@ function navigate(tabId, url) {
       }
     }
     chrome.tabs.onUpdated.addListener(onUpd);
-    chrome.tabs.update(tabId, { url });
+    chrome.tabs.update(tabId, { url }).catch(e => { clearTimeout(timer); chrome.tabs.onUpdated.removeListener(onUpd); reject(e); });
   });
 }
 
-async function askTab(tabId, type, handle, fallback) {
+async function askTab(tabId, type, handle, fallback, maxRatio) {
   for (let i = 0; i < 6; i++) {
-    try { return await chrome.tabs.sendMessage(tabId, { type, handle }); }
+    try { return await chrome.tabs.sendMessage(tabId, { type, handle, maxRatio }); }
     catch (_) { await sleep(1000); } // content script not ready yet
   }
   return fallback;
@@ -144,8 +144,54 @@ async function runJob() {
   if (next === 'enrich') await hubEvent(job.id, { type: 'stopped' }).catch(() => {});
 }
 
+
+// ---- follow SMFs with a low ratio (the hub picks the list; 15 follows per run) ----
+const FOLLOW_GAP = [25000, 55000];     // pause after an actual follow
+const SKIP_GAP = [4000, 8000];         // pause after a profile we only looked at
+async function runFollow() {
+  const { job } = await hubGet('/api/hub/smf/follow/current');
+  if (!job || job.status !== 'running') return;
+  const B = 'follow/jobs';
+  let tabId = null, outcome = 'done', errors = 0;
+  try {
+    tabId = (await chrome.tabs.create({ url: 'about:blank', active: false })).id;
+    for (const item of job.queue) {
+      const handle = item.handle;
+      if ((await hubEvent(job.id, { type: 'current', handle }, B)).stop) { outcome = 'stopped'; break; }
+      let res = { outcome: 'error', note: 'profile did not load' };
+      try {
+        try { await navigate(tabId, `https://x.com/${handle}`); }
+        catch (e) {
+          if (!/No tab/i.test(String(e && e.message))) throw e;
+          tabId = (await chrome.tabs.create({ url: 'about:blank', active: false })).id;   // the tab was closed: open a new one
+          await navigate(tabId, `https://x.com/${handle}`);
+        }
+        res = await askTab(tabId, 'smf-follow', handle, res, job.max_ratio);
+      } catch (e) { res = { outcome: 'error', note: String(e && e.message || e).slice(0, 120) }; }
+      const ctl = await hubEvent(job.id, { type: 'result', handle, outcome: res.outcome, note: res.note || '', followers: res.followers ?? null, following: res.following ?? null }, B);
+      errors = res.outcome === 'error' ? errors + 1 : 0;
+      if (res.outcome === 'blocked') { outcome = 'stopped'; break; }       // X pushed back: stop, never retry in a loop
+      if (errors >= 3) { await hubEvent(job.id, { type: 'note', note: 'Three profiles in a row failed to load — paused.' }, B); outcome = 'stopped'; break; }
+      if (ctl.stop) break;                                                  // batch of 15 reached, or Stop pressed
+      if (await sleepAlive(job.id, rnd(['followed', 'requested', 'unconfirmed'].includes(res.outcome) ? FOLLOW_GAP : SKIP_GAP), B)) { outcome = 'stopped'; break; }
+    }
+  } catch (_) {
+    outcome = 'stopped';
+  } finally {
+    try { await hubEvent(job.id, { type: outcome }, B); } catch (_) { /* hub gone */ }
+    if (tabId !== null) chrome.tabs.remove(tabId).catch(() => {});
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
   if (msg.type === 'smf-ping') { respond({ ok: true, version: chrome.runtime.getManifest().version, running }); return; }
+  if (msg.type === 'smf-follow-run') {
+    if (running) { respond({ ok: true, already: true }); return; }
+    running = true;
+    runFollow().catch(() => {}).finally(() => { running = false; });
+    respond({ ok: true, started: true });
+    return;
+  }
   if (msg.type === 'smf-run') {
     if (running) { respond({ ok: true, already: true }); return; }
     running = true;

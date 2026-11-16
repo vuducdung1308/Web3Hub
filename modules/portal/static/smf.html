@@ -110,6 +110,22 @@
       <div class="hint" id="estimate"></div>
     </div>
 
+    <div class="panel" id="followPanel">
+      <h2>Follow SMFs on X</h2>
+      <div class="status">
+        <span class="pill" id="fPill"><span class="pip"></span><span id="fText">idle</span></span>
+        <span id="fLine" class="src"></span>
+        <span class="grow"></span>
+        <button class="btn ghost" id="fStop" hidden>Stop</button>
+        <button class="btn" id="fStart">Follow next 15</button>
+      </div>
+      <div class="hint" id="fHint"></div>
+      <div class="bar" id="fBarWrap" hidden><i id="fBar"></i></div>
+      <div class="banner" id="fNote" style="margin-top:12px" hidden></div>
+      <div id="fList" style="margin-top:12px"></div>
+      <details id="fHist" class="p" style="margin-top:12px" hidden><summary>Follow history (latest 40)</summary><div id="fHistBody" style="padding:0 14px 12px"></div></details>
+    </div>
+
     <div class="panel" id="progress" hidden>
       <h2>Scan</h2>
       <div class="status">
@@ -166,7 +182,7 @@
       const r = await ext('smf-ping');
       const pill = $('extPill'), ok = !!(r && r.ok);
       pill.className = 'pill ' + (ok ? 'ok' : 'warn');
-      const old = ok && r.version !== '1.3.0';
+      const old = ok && r.version !== '1.4.0';
       pill.className = 'pill ' + (ok && !old ? 'ok' : 'warn');
       $('extText').textContent = !ok ? 'extension not detected' : old ? 'extension v' + r.version + ' is outdated — reload it in chrome://extensions' : 'extension connected · v' + r.version;
       $('installBanner').hidden = ok;
@@ -302,7 +318,7 @@
       box.append(bar);
       const fmt = v => v == null ? '–' : v.toLocaleString('en-US');
       const t = el('table'), hr = el('tr');
-      ['#', 'Smart Follower', 'Name', 'Following', 'Followers', 'Ratio', 'Sources', 'Scans', 'Last seen', 'Listed by'].forEach((l, i) => hr.append(el('th', i >= 3 && i <= 7 ? 'num' : '', l)));
+      ['#', 'Smart Follower', 'Name', 'Following', 'Followers', 'Ratio', 'Sources', 'Scans', 'Last seen', 'Follow', 'Listed by'].forEach((l, i) => hr.append(el('th', i >= 3 && i <= 7 ? 'num' : '', l)));
       const th = el('thead'); th.append(hr); t.append(th);
       const tb = el('tbody');
       d.rows.forEach((r, i) => {
@@ -312,7 +328,7 @@
           el('td', 'num' + (r.following == null ? ' dim' : ''), fmt(r.following)),
           el('td', 'num' + (r.followers == null ? ' dim' : ''), fmt(r.followers)),
           el('td', 'num' + (r.ratio == null ? ' dim' : ''), r.ratio == null ? '–' : r.ratio.toLocaleString('en-US')),
-          el('td', 'n', String(r.sources.length)), el('td', 'n', String(r.roots.length)), el('td', 'src', r.last_seen), srcCell(r.sources));
+          el('td', 'n', String(r.sources.length)), el('td', 'n', String(r.roots.length)), el('td', 'src', r.last_seen), el('td', 'src', r.follow ? (FOUT[r.follow === 'failed' ? 'error' : r.follow] || ['', r.follow])[1] : ''), srcCell(r.sources));
         tb.append(tr);
       });
       t.append(tb); box.append(t);
@@ -325,9 +341,85 @@
       timer = setTimeout(poll, job && (job.status === 'running' || job.status === 'stopping') ? 2000 : 10000);
     }
 
+
+    // ---- follow low-ratio SMFs ----
+    let fJob = null, fData = null, fTimer = null;
+    const FSTATE = { running: ['warn', 'Following'], stopping: ['warn', 'Stopping'], done: ['ok', 'Finished'], stopped: ['warn', 'Stopped'], stalled: ['bad', 'No activity — extension stopped?'] };
+    const FOUT = { followed: ['ok', 'followed'], requested: ['ok', 'request sent'], unconfirmed: ['warn', 'clicked, not confirmed'], already: ['', 'already following'],
+                   skipped: ['', 'skipped'], gone: ['', 'account gone'], error: ['bad', 'error'], blocked: ['bad', 'X refused'] };
+    const num = v => v == null ? '–' : v.toLocaleString('en-US');
+
+    function fTable(rows, cols) {
+      const t = el('table'), hr = el('tr'); cols.forEach(([l, c]) => hr.append(el('th', c || '', l)));
+      const th = el('thead'); th.append(hr); t.append(th); const tb = el('tbody');
+      rows.forEach(cells => { const tr = el('tr'); cells.forEach(c => tr.append(c instanceof Node ? c : el('td', null, String(c)))); tb.append(tr); });
+      t.append(tb); return t;
+    }
+    function outCell(o) { const [tone, label] = FOUT[o] || ['', o]; const td = el('td'); const p = el('span', 'pill ' + tone, label); td.append(p); return td; }
+    function hCell(h) { const td = el('td'); td.append(xlink(h)); return td; }
+
+    function renderFollow() {
+      if (!fData) return;
+      const d = fData, j = fJob;
+      const active = !!j && (j.status === 'running' || j.status === 'stopping');
+      const scanActive = !!job && (job.status === 'running' || job.status === 'stopping');
+      const [tone, label] = j ? (FSTATE[j.status] || ['warn', j.status]) : ['', 'idle'];
+      $('fPill').className = 'pill ' + tone; $('fText').textContent = label;
+      $('fStart').disabled = active || scanActive || !d.eligible;
+      $('fStop').hidden = !active;
+      $('fStart').textContent = 'Follow next ' + Math.min(d.batch, d.eligible || d.batch);
+      const st = d.stats || {};
+      $('fHint').textContent = 'Rule: ' + d.rule + ' (people who follow far more accounts than follow them tend to follow back). ' + d.eligible
+        + ' SMFs eligible · followed ' + ((st.followed || 0) + (st.requested || 0) + (st.unconfirmed || 0)) + ' so far · at most ' + d.batch
+        + ' per run, ~25–55 s apart, in your own Chrome (logged in to X). The ratio is re-read on each profile before following. '
+        + (scanActive ? 'A scan is running — wait for it to finish.' : '');
+      $('fBarWrap').hidden = !j; if (j) $('fBar').style.width = Math.min(100, Math.round(100 * j.acted / j.batch)) + '%';
+      $('fLine').textContent = j ? j.acted + ' / ' + j.batch + ' followed' + (j.current && active ? ' · now @' + j.current : '') : '';
+      $('fNote').hidden = !(j && j.note); $('fNote').textContent = j && j.note || '';
+
+      const box = $('fList'); box.replaceChildren();
+      if (j && (active || j.results.length)) {
+        const rows = j.results.slice().reverse().map(r => [hCell(r.handle), outCell(r.outcome), el('td', 'src', r.note), el('td', 'src', r.at)]);
+        if (rows.length) box.append(fTable(rows, [['Account'], ['Result'], ['Note'], ['Time']]));
+        else box.append(el('div', 'hint', 'Starting…'));
+      } else if (d.next.length) {
+        box.append(el('div', 'hint', 'Next in line (most-listed SMFs first, then lowest ratio):'));
+        box.append(fTable(d.next.map(r => [hCell(r.handle), el('td', null, r.name), el('td', 'num', num(r.following)), el('td', 'num', num(r.followers)),
+          el('td', 'num', String(r.ratio)), el('td', 'n', String(r.sources))]),
+          [['Account'], ['Name'], ['Following', 'num'], ['Followers', 'num'], ['Ratio', 'num'], ['Listed by', 'num']]));
+      } else {
+        box.append(el('div', 'hint', 'No SMF with a known ratio below 2 is left. Scan more, or use “Fetch missing counts”.'));
+      }
+      $('fHist').hidden = !d.recent.length;
+      const hb = $('fHistBody'); hb.replaceChildren();
+      if (d.recent.length) hb.append(fTable(d.recent.map(r => [hCell(r.handle), outCell(r.status === 'failed' ? 'error' : r.status), el('td', 'src', r.note || ''), el('td', 'src', r.at || '')]),
+        [['Account'], ['Result'], ['Note'], ['When']]));
+    }
+    async function pollFollow() {
+      clearTimeout(fTimer);
+      try { fData = await api('/api/hub/smf/follow'); fJob = fData.job; } catch (_) { /* hub restarting */ }
+      renderFollow();
+      fTimer = setTimeout(pollFollow, fJob && (fJob.status === 'running' || fJob.status === 'stopping') ? 2000 : 10000);
+    }
+    $('fStart').onclick = async () => {
+      $('fNote').hidden = true;
+      if (!(await checkExt())) { $('fHint').textContent = 'Install / reload the extension first (see the yellow box above).'; return; }
+      if (!confirm('This will follow up to ' + fData.batch + ' accounts on X from your logged-in Chrome profile, one by one, a few seconds apart.\n\nContinue?')) return;
+      try { await api('/api/hub/smf/follow/jobs', { method: 'POST', headers: { 'X-Hub-Action': 'smf-follow' } }); }
+      catch (e) { $('fNote').hidden = false; $('fNote').textContent = 'Could not start: ' + e.message; return; }
+      const r = await ext('smf-follow-run', 4000);
+      if (!r || !r.ok) { $('fNote').hidden = false; $('fNote').textContent = 'The extension did not respond — reload the extension (v1.4.0) and this page.'; }
+      pollFollow();
+    };
+    $('fStop').onclick = async () => {
+      if (!fJob) return;
+      await api('/api/hub/smf/follow/jobs/' + fJob.id + '/stop', { method: 'POST', headers: { 'X-Hub-Action': 'smf-follow' } }).catch(() => {});
+      pollFollow();
+    };
+
     $('root').addEventListener('keydown', e => { if (e.key === 'Enter') $('start').click(); });
     setTimeout(checkExt, 400); setInterval(checkExt, 15000);
-    poll();
+    poll(); pollFollow();
   </script>
 </body>
 </html>

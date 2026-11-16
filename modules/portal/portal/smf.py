@@ -30,6 +30,15 @@ HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 MAX_LIST = 60
 _lock = threading.Lock()
 _job: Optional[Dict[str, Any]] = None
+_follow: Optional[Dict[str, Any]] = None   # the follow run (separate from the scan job)
+
+# Follow rule: SMFs whose followers/following is below this are likely to follow back.
+FOLLOW_MAX_RATIO = 2.0
+FOLLOW_BATCH = 15     # follows per run — fixed on purpose, X is quick to flag accounts that follow in bulk
+FOLLOW_SPARE = 10     # extra candidates queued so skips (already followed, ratio changed...) don't shorten the run
+ACTED = {"followed", "requested", "unconfirmed"}                            # outcomes that count toward the batch
+SETTLED = {"followed", "requested", "unconfirmed", "already", "skipped", "gone"}  # never visited again
+OUTCOMES = SETTLED | {"error", "blocked"}
 
 SMF_DIR: Optional[Path] = (MODULES_DIR / "smf") if MODULES_DIR else None
 DATA_DIR: Optional[Path] = (SMF_DIR / "data") if SMF_DIR else None
@@ -110,6 +119,8 @@ def start_job(body: JobIn, request: Request, x_hub_action: Optional[str] = Heade
     with _lock:
         if _job and _job["status"] in ("running", "stopping") and time.time() - _job["updated"] < 180:
             raise HTTPException(409, "a scan is already running")
+        if _follow_active():
+            raise HTTPException(409, "a follow run is in progress")
         _job = {"id": uuid.uuid4().hex[:12], "root": root, "depth": body.depth, "max_profiles": body.max_profiles, "pace": body.pace, "ratio_top": body.ratio_top, "note": "",
                 "status": "running", "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "started_file": time.strftime("%Y%m%d_%H%M%S"), "updated": time.time(),
@@ -234,13 +245,169 @@ def stop_job(job_id: str, request: Request, x_hub_action: Optional[str] = Header
         return {"status": _job["status"]}
 
 
+# ---------------------------------------------------------------- follow SMFs with a low ratio
+# Ledger of every handle the follower has touched, so nobody is followed (or visited) twice.
+
+def _ledger() -> Dict[str, Dict[str, Any]]:
+    if DATA_DIR is None:
+        return {}
+    try:
+        raw = json.loads((DATA_DIR / "follow_log.json").read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _ledger_save(log: Dict[str, Dict[str, Any]]) -> None:
+    if DATA_DIR is None:
+        return
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = DATA_DIR / "follow_log.tmp"
+    tmp.write_text(json.dumps(log, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(DATA_DIR / "follow_log.json")
+
+
+def _follow_active() -> bool:
+    return bool(_follow and _follow["status"] in ("running", "stopping") and time.time() - _follow["updated"] < 180)
+
+
+def _follow_candidates() -> List[Dict[str, Any]]:
+    """SMFs with a known ratio below FOLLOW_MAX_RATIO that were not followed/visited yet.
+    Most-listed first (the SMFs many accounts share are the most relevant), then lowest ratio."""
+    jobs = _all_jobs()
+    if not jobs:
+        return []
+    log = _ledger()
+    out = []
+    for r in _xlsx_module().master_rows(jobs):
+        fl, fg = r["followers"], r["following"]
+        if fl is None or not fg or fl / fg >= FOLLOW_MAX_RATIO:
+            continue
+        e = log.get(r["handle"].lower())
+        if e and (e.get("status") in SETTLED or (e.get("status") == "failed" and e.get("fails", 0) >= 2)):
+            continue
+        out.append({"handle": r["handle"], "name": r["name"], "followers": fl, "following": fg,
+                    "ratio": round(fl / fg, 2), "sources": len(r["sources"])})
+    out.sort(key=lambda r: (-r["sources"], r["ratio"], r["handle"].lower()))
+    return out
+
+
+def _follow_view(job: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if job is None:
+        return None
+    if job["status"] in ("running", "stopping") and time.time() - job["updated"] > 180:
+        job["status"] = "stalled"
+    return {k: v for k, v in job.items() if k != "queue_full"}
+
+
+@router.get("/follow")
+def follow_overview() -> Dict[str, Any]:
+    """Everything the follow panel needs: rule, candidates, totals, recent actions, the current run."""
+    cands = _follow_candidates()
+    log = _ledger()
+    stats: Dict[str, int] = {}
+    for e in log.values():
+        stats[e.get("status", "?")] = stats.get(e.get("status", "?"), 0) + 1
+    recent = sorted(log.values(), key=lambda e: e.get("at", ""), reverse=True)[:40]
+    with _lock:
+        job = _follow_view(_follow)
+    return {"rule": f"followers / following < {FOLLOW_MAX_RATIO:g}", "batch": FOLLOW_BATCH, "eligible": len(cands),
+            "next": cands[:FOLLOW_BATCH], "stats": stats, "recent": recent, "job": job}
+
+
+@router.post("/follow/jobs")
+def start_follow(request: Request, x_hub_action: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    _guard(request, x_hub_action, "smf-follow")
+    global _follow
+    with _lock:
+        if _job and _job["status"] in ("running", "stopping") and time.time() - _job["updated"] < 180:
+            raise HTTPException(409, "a scan is running — wait for it to finish")
+        if _follow_active():
+            raise HTTPException(409, "a follow run is already in progress")
+        cands = _follow_candidates()
+        if not cands:
+            raise HTTPException(409, f"no SMF left with ratio < {FOLLOW_MAX_RATIO:g} (scan more, or fetch missing counts)")
+        queue = cands[:FOLLOW_BATCH + FOLLOW_SPARE]
+        _follow = {"id": uuid.uuid4().hex[:12], "status": "running", "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+                   "updated": time.time(), "batch": FOLLOW_BATCH, "max_ratio": FOLLOW_MAX_RATIO,
+                   "queue": queue, "results": [], "acted": 0, "current": None, "note": ""}
+        return {"id": _follow["id"], "queued": len(queue)}
+
+
+@router.get("/follow/current")
+def follow_current() -> Dict[str, Any]:
+    with _lock:
+        return {"job": _follow_view(_follow)}
+
+
+class FollowEventIn(BaseModel):
+    type: str
+    handle: str = ""
+    outcome: str = ""
+    note: str = ""
+    followers: Optional[int] = Field(default=None, ge=0, le=10**10)
+    following: Optional[int] = Field(default=None, ge=0, le=10**10)
+
+
+@router.post("/follow/jobs/{job_id}/events")
+def follow_event(job_id: str, ev: FollowEventIn, request: Request,
+                 x_hub_action: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    _guard(request, x_hub_action, "smf-event")
+    with _lock:
+        job = _follow
+        if not job or job["id"] != job_id:
+            raise HTTPException(404, "unknown follow run")
+        job["updated"] = time.time()
+        queued = {q["handle"].lower() for q in job["queue"]}
+        if ev.type == "current" and ev.handle.lower() in queued:
+            job["current"] = ev.handle
+        elif ev.type == "note":
+            job["note"] = ev.note[:200]
+        elif ev.type == "result" and ev.handle.lower() in queued and ev.outcome in OUTCOMES \
+                and job["status"] in ("running", "stopping") and not any(r["handle"].lower() == ev.handle.lower() for r in job["results"]):
+            job["results"].append({"handle": ev.handle, "outcome": ev.outcome, "note": ev.note[:200],
+                                   "at": time.strftime("%H:%M:%S")})
+            if ev.outcome == "blocked":
+                job["note"] = ("X refused the follow (limit or rate limit?): " + ev.note)[:200]
+            else:                                       # "blocked" leaves the handle untouched so it can be retried later
+                log = _ledger()
+                key = ev.handle.lower()
+                e = log.get(key, {})
+                fails = e.get("fails", 0) + (1 if ev.outcome == "error" else 0)
+                e.update(handle=ev.handle, status="failed" if ev.outcome == "error" else ev.outcome, fails=fails,
+                         at=time.strftime("%Y-%m-%d %H:%M:%S"), note=ev.note[:200],
+                         followers=ev.followers, following=ev.following)
+                log[key] = e
+                _ledger_save(log)
+            if ev.outcome in ACTED:
+                job["acted"] += 1
+                if job["acted"] >= job["batch"] and job["status"] == "running":
+                    job["status"], job["current"] = "done", None
+        elif ev.type in ("done", "stopped") and job["status"] in ("running", "stopping"):
+            job["status"] = "done" if (ev.type == "done" and job["status"] == "running") else "stopped"
+            job["current"] = None
+        return {"stop": job["status"] != "running"}
+
+
+@router.post("/follow/jobs/{job_id}/stop")
+def stop_follow(job_id: str, request: Request, x_hub_action: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    _guard(request, x_hub_action, "smf-follow")
+    with _lock:
+        if not _follow or _follow["id"] != job_id:
+            raise HTTPException(404, "unknown follow run")
+        if _follow["status"] == "running":
+            _follow["status"] = "stopping"
+        return {"status": _follow["status"]}
+
+
 @router.get("/all")
 def all_scans() -> Dict[str, Any]:
     """Every SMF from every saved scan, merged (one row per handle)."""
     jobs = _all_jobs()
     rows = _xlsx_module().master_rows(jobs) if jobs else []
+    log = _ledger()
     return {"scans": len(jobs), "total": len(rows), "with_counts": sum(1 for r in rows if r["followers"] is not None),
-            "rows": [{**r, "sources": r["sources"], "roots": r["roots"]} for r in rows]}
+            "rows": [{**r, "follow": (log.get(r["handle"].lower()) or {}).get("status")} for r in rows]}
 
 
 @router.get("/all.xlsx")
@@ -250,7 +417,7 @@ def all_scans_xlsx() -> FileResponse:
         raise HTTPException(404, "nothing to export")
     assert DATA_DIR is not None
     name = f"SMF_ALL_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"
-    path = _xlsx_module().build_master_workbook(jobs, DATA_DIR / name)
+    path = _xlsx_module().build_master_workbook(jobs, DATA_DIR / name, _ledger())
     return FileResponse(str(path), filename=name,
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 

@@ -147,16 +147,24 @@ def master_rows(jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-def build_master_workbook(jobs: List[Dict[str, Any]], dst: Path) -> Path:
+FOLLOW_LABEL = {"followed": "Đã follow", "requested": "Đã gửi yêu cầu follow", "unconfirmed": "Đã bấm follow (chưa xác nhận)",
+                "already": "Đã follow từ trước", "skipped": "Bỏ qua (ratio đã đổi)", "gone": "Không còn tài khoản",
+                "failed": "Lỗi"}
+
+
+def build_master_workbook(jobs: List[Dict[str, Any]], dst: Path, follow: Dict[str, Dict[str, Any]] | None = None) -> Path:
+    follow = follow or {}
     wb = Workbook()
     ws = wb.active
     ws.title = "Tất cả SMF"
     _header(ws, ["Hạng", "SMF handle", "SMF tên", "Following", "Followers", "Ratio", "Số nguồn", "Số lần quét gốc",
-                 "Quét từ (handle gốc)", "Thấy lần đầu", "Thấy lần cuối", "Xuất hiện trong danh sách của", "Link"])
+                 "Quét từ (handle gốc)", "Thấy lần đầu", "Thấy lần cuối", "Xuất hiện trong danh sách của", "Link",
+                 "Follow", "Follow lúc"])
     for rank, r in enumerate(master_rows(jobs), 1):
+        f = follow.get(r["handle"].lower()) or {}
         ws.append([rank, r["handle"], r["name"], r["following"], r["followers"], r["ratio"], len(r["sources"]),
                    len(r["roots"]), ", ".join(r["roots"]), r["first_seen"], r["last_seen"], ", ".join(r["sources"]),
-                   f"https://x.com/{r['handle']}"])
+                   f"https://x.com/{r['handle']}", FOLLOW_LABEL.get(f.get("status"), ""), f.get("at", "")])
         _link(ws, ws.max_row, 13, r["handle"])
     ws.auto_filter.ref = ws.dimensions
     _autosize(ws, 60)

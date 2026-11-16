@@ -72,7 +72,71 @@ async function scrape(handle, timeoutMs = 22000) {
   return { ok: false, stats: [], list: [] };
 }
 
+// ---- follow ----
+// The profile's own Follow / Following button. "Who to follow" cards carry the same data-testid
+// pattern, so look from the profile name outward and ignore anything inside a UserCell.
+const BTN = '[data-testid$="-follow"],[data-testid$="-unfollow"]';
+function headerButtons() {
+  let n = document.querySelector('[data-testid="UserName"]');
+  const tabs = document.querySelector('[role="tablist"]');
+  while (n && n !== document.body) {
+    const hits = [...n.querySelectorAll(BTN)].filter(b => !b.closest('[data-testid="UserCell"]')
+      && !(tabs && (tabs.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)));
+    if (hits.length) return hits;
+    n = n.parentElement;
+  }
+  return [];
+}
+const isUnfollow = b => b.getAttribute('data-testid').endsWith('-unfollow');
+
+function toastText() {
+  return [...document.querySelectorAll('[data-testid="toast"],[role="alert"]')].map(e => e.textContent.trim()).filter(Boolean).join(' | ').slice(0, 160);
+}
+
+// Open profile -> decide -> (maybe) click Follow -> confirm the button changed.
+// outcome: followed | requested | unconfirmed | already | skipped | gone | error | blocked
+async function followProfile(handle, maxRatio) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < 18000) {
+    await sleep(700);
+    if (onProfile(handle) && headerButtons().length) break;
+    if (/doesn.t exist|account suspended|tài khoản không tồn tại|tài khoản đã bị đình chỉ/i.test(document.body.innerText || '')) {
+      return { outcome: 'gone', note: 'account does not exist or is suspended' };
+    }
+  }
+  if (!onProfile(handle)) return { outcome: 'error', note: 'profile did not load' };
+  const buttons = headerButtons();
+  if (!buttons.length) return { outcome: 'error', note: 'no Follow button on this profile (own account or blocked?)' };
+  if (buttons.some(isUnfollow)) return { outcome: 'already', note: 'you already follow this account' };
+
+  const counts = readCounts(handle);
+  const extra = { followers: counts.followers, following: counts.following };
+  if (counts.followers !== null && counts.following !== null &&
+      (counts.following === 0 || counts.followers / counts.following >= maxRatio)) {
+    return { ...extra, outcome: 'skipped', note: `ratio is now ${counts.following ? (counts.followers / counts.following).toFixed(1) : '∞'}` };
+  }
+
+  await sleep(600 + Math.random() * 900);
+  buttons[0].click();
+  const t1 = Date.now();
+  while (Date.now() - t1 < 7000) {
+    await sleep(500);
+    const now = headerButtons();
+    if (now.some(isUnfollow)) return { ...extra, outcome: 'followed', note: '' };
+  }
+  const now = headerButtons();
+  const toast = toastText();
+  if (now.some(b => !isUnfollow(b))) return { ...extra, outcome: 'blocked', note: toast || 'the Follow button did not change' };
+  const pending = [...document.querySelectorAll('[data-testid="placementTracking"] button, [data-testid="UserName"] ~ * button')]
+    .some(b => /pending|requested|chờ|yêu cầu/i.test(b.textContent));
+  return { ...extra, outcome: pending ? 'requested' : 'unconfirmed', note: toast };
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
+  if (msg && msg.type === 'smf-follow' && typeof msg.handle === 'string') {
+    followProfile(msg.handle, Number(msg.maxRatio) || 2).then(respond);
+    return true;
+  }
   if (msg && msg.type === 'smf-scrape' && typeof msg.handle === 'string') {
     scrape(msg.handle).then(respond);
     return true;
