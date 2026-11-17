@@ -41,8 +41,10 @@ COMMANDS = [
     ("post", "Viết bài (nháp để duyệt): /post [#hashtag] [acc2] | news | signals"),
     ("edit", "Sửa bài nháp: nội dung, AI sửa, thay/thêm/bỏ ảnh"),
     ("image", "Đổi ảnh của bản nháp: vẽ lại, vẽ theo yêu cầu, hoặc gửi ảnh của bạn"),
+    ("scan", "Quét SMF của một tài khoản X: /scan @handle [độ sâu] [max=N] [pace=...] [ratio=N]"),
+    ("excel", "Gửi file Excel tổng của tất cả SMF đã quét"),
     ("follow", "Chạy follow SMF (ratio < 2, 15 người)"),
-    ("follow_stop", "Dừng lượt follow đang chạy"),
+    ("smf_stop", "Dừng lượt quét hoặc follow SMF đang chạy"),
     ("status", "Trạng thái các pipeline, nháp, follow"),
     ("drafts", "Gửi lại các bản nháp đang chờ duyệt"),
     ("pause", "Tắt công tắc tổng Auto-posting"),
@@ -56,15 +58,16 @@ COMMANDS = [
 MENU = [
     ["📝 Đăng bài", "🏷 Bài theo hashtag"],
     ["🖼 Đổi ảnh", "✏️ Sửa bài"],
-    ["📋 Bản nháp", "👥 Follow SMF"],
-    ["⏹ Dừng follow", "📊 Trạng thái"],
+    ["📋 Bản nháp", "📊 Trạng thái"],
+    ["🔍 Quét SMF", "👥 Follow SMF"],
+    ["📑 Excel SMF", "⏹ Dừng SMF"],
     ["⏸ Tạm dừng", "▶️ Bật lại"],
 ]
 UPLOAD_DIR = DATA_DIR / "images"
 PHOTO_DEBOUNCE = 3.0           # an album arrives as several updates: wait until they all are in
 PHOTO_WAIT = 300           # how long a photo that could belong to several drafts waits for you to pick one
 MENU_COMMANDS = {
-    "📝 Đăng bài": "/post", "✏️ Sửa bài": "/edit", "🖼 Đổi ảnh": "/image", "👥 Follow SMF": "/follow", "⏹ Dừng follow": "/follow_stop",
+    "📝 Đăng bài": "/post", "✏️ Sửa bài": "/edit", "🖼 Đổi ảnh": "/image", "👥 Follow SMF": "/follow", "⏹ Dừng SMF": "/smf_stop", "🔍 Quét SMF": "/scan", "📑 Excel SMF": "/excel",
     "📊 Trạng thái": "/status", "📋 Bản nháp": "/drafts", "⏸ Tạm dừng": "/pause", "▶️ Bật lại": "/resume",
 }
 EDIT_WAIT = 600
@@ -97,8 +100,10 @@ HELP = """Lệnh (mọi lệnh làm thay đổi gì đều hỏi xác nhận tr�
 /post signals — quét tín hiệu giao dịch
 /image — đổi ảnh của bản nháp: vẽ lại bằng AI, vẽ theo yêu cầu của bạn, hoặc gửi ảnh bạn tự tạo
 /edit — sửa bản nháp: tự gõ lại hoặc nhờ AI sửa theo yêu cầu ("ngắn hơn", "thêm cảnh báo rủi ro"...)
+/scan @handle [độ sâu 1-3] [max=30] [pace=slow] [ratio=40] — quét Kaito Top Smart Followers của một tài khoản X (xong gửi file Excel). Chỉ gõ /scan thì bot hỏi handle.
+/excel — gửi file Excel tổng của mọi SMF đã quét
 /follow — chạy 1 lượt follow SMF (ratio < 2, tối đa 15 người)
-/follow_stop — dừng lượt follow
+/smf_stop (hoặc /follow_stop) — dừng lượt quét hoặc follow đang chạy
 /pause, /resume — tắt/bật Auto-posting
 /status — trạng thái
 /drafts — gửi lại các bản nháp chờ duyệt
@@ -123,6 +128,8 @@ class TelegramControl:
         self._tasks: set = set()
         self._run_lock = asyncio.Lock()
         self._follow_watch: Optional[Dict[str, Any]] = None
+        self._scan_watch: Optional[Dict[str, Any]] = None
+        self._await_scan = 0.0         # until when the next plain message is taken as the scan target
         self._task: Optional[asyncio.Task] = None
         self._warned_chats: set = set()
         self._await_tag = 0.0          # until when the next plain message is taken as a hashtag
@@ -182,6 +189,11 @@ class TelegramControl:
             self._call("answerCallbackQuery", callback_query_id=cb_id, text=text[:190], show_alert=alert)
         except TelegramError as exc:
             log.debug("answerCallbackQuery: %s", exc)
+
+    def send_document(self, path: str, caption: str = "") -> None:
+        p = Path(path)
+        self._call("sendDocument", http_timeout=60, chat_id=self.chat_id, caption=caption[:900],
+                   files={"document": (p.name, p.read_bytes())})
 
     def send_images(self, paths: List[str]) -> None:
         paths = [p for p in dict.fromkeys(paths) if Path(p).is_file()][:10]
@@ -297,6 +309,7 @@ class TelegramControl:
             if d.get("msg_id"):
                 await asyncio.to_thread(self.edit, d["msg_id"], f"⌛ Hết hạn, không đăng · #{d['id']}\n\n{d['text']}")
         await self._watch_follow()
+        await self._watch_scan()
 
     async def _watch_follow(self) -> None:
         w = self._follow_watch
@@ -327,7 +340,7 @@ class TelegramControl:
         elif not snap.get("seen") and not w["warned"] and time.time() - w["t"] > 90:
             w["warned"] = True
             await asyncio.to_thread(self.send, "⚠️ Extension chưa nhận lượt follow sau 90 giây. Chrome phải đang mở, "
-                                    "đã đăng nhập X, và extension phiên bản 1.5.0 trở lên (reload ở chrome://extensions).")
+                                    "đã đăng nhập X, và extension phiên bản 1.6.0 trở lên (reload ở chrome://extensions).")
 
     # ------------------------------------------------------------------ updates
     def _authorized(self, chat: dict) -> bool:
@@ -376,6 +389,10 @@ class TelegramControl:
                 e, self._edit = self._edit, None
                 await self._apply_edit(e, text, m["message_id"])
                 return
+            if self._await_scan > time.time():       # the answer to the "which account?" prompt
+                self._await_scan = 0.0
+                await self._cmd_scan(text.split())
+                return
             if self._await_tag > time.time():       # the answer to the hashtag prompt
                 self._await_tag = 0.0
                 tokens = text.split()
@@ -383,6 +400,7 @@ class TelegramControl:
                 await self._cmd_post([tag] + [t for t in tokens[1:] if t.lower() in ("acc2", "2")])
             return
         self._await_tag = 0.0
+        self._await_scan = 0.0
         self._edit = None
         parts = text.split()
         cmd = parts[0][1:].split("@")[0].lower()
@@ -390,7 +408,7 @@ class TelegramControl:
         log.info("telegram command /%s %s", cmd, " ".join(args))
         handler = {"start": self._cmd_menu, "menu": self._cmd_menu, "help": self._cmd_help, "status": self._cmd_status,
                    "drafts": self._cmd_drafts, "post": self._cmd_post, "follow": self._cmd_follow,
-                   "follow_stop": self._cmd_follow_stop, "edit": self._cmd_edit, "image": self._cmd_image, "pause": self._cmd_pause, "resume": self._cmd_resume}.get(cmd)
+                   "follow_stop": self._cmd_smf_stop, "smf_stop": self._cmd_smf_stop, "scan": self._cmd_scan, "excel": self._cmd_excel, "edit": self._cmd_edit, "image": self._cmd_image, "pause": self._cmd_pause, "resume": self._cmd_resume}.get(cmd)
         if handler is None:
             await asyncio.to_thread(self.send, "Lệnh không có. Gõ /help để xem danh sách.")
             return
@@ -833,6 +851,10 @@ class TelegramControl:
             nxt = time.strftime("%H:%M", time.localtime(sc["next_run"])) if sc["next_run"] else "—"
             lines.append(f"• {name}: {'chạy' if sc['active'] else 'tắt'} · mỗi {round(sc['interval_sec'] / 60)} phút · lần tới {nxt}")
         lines.append(f"📝 Bản nháp chờ duyệt: {len(approval.pending())}")
+        sc = smf.scan_snapshot()
+        if sc and sc["status"] in ("running", "stopping", "stalled"):
+            lines.append(f"🔍 Quét @{sc['root']}: {sc['status']} · {len(sc['profiles']) + len(sc['failed'])}/{sc['max_profiles']} profile"
+                         + (f" · đang ở @{sc['current']}" if sc.get("current") else ""))
         f = smf.follow_snapshot()
         lines.append("👥 Follow: " + ("chưa chạy" if not f else f"{f['status']} ({f['acted']}/{f['batch']})"))
         await asyncio.to_thread(self.send, "\n".join(lines))
@@ -912,18 +934,124 @@ class TelegramControl:
         await self._ask(f"Follow tối đa {smf.FOLLOW_BATCH} SMF (ratio < {smf.FOLLOW_MAX_RATIO:g}) bằng tài khoản X trong Chrome của bạn.\n"
                         f"Đang có {n} người đủ điều kiện. Mỗi người cách nhau ~25–55 giây.", action)
 
-    async def _cmd_follow_stop(self, args: List[str]) -> None:
+    async def _cmd_smf_stop(self, args: List[str]) -> None:
         from . import smf
-        f = smf.follow_snapshot()
-        if not f or f["status"] != "running":
-            await asyncio.to_thread(self.send, "Không có lượt follow nào đang chạy.")
+        sc, f = smf.scan_snapshot(), smf.follow_snapshot()
+        scan_on = bool(sc and sc["status"] == "running")
+        follow_on = bool(f and f["status"] == "running")
+        if not (scan_on or follow_on):
+            await asyncio.to_thread(self.send, "Không có lượt quét hay follow SMF nào đang chạy.")
             return
 
         async def action() -> str:
-            st = smf.stop_follow_run()
-            return f"🛑 Đã yêu cầu dừng (trạng thái: {st}). Extension dừng sau người hiện tại."
+            out = []
+            if scan_on:
+                out.append(f"quét: {smf.stop_scan_run()}")
+            if follow_on:
+                out.append(f"follow: {smf.stop_follow_run()}")
+            return "🛑 Đã yêu cầu dừng (" + ", ".join(out) + "). Extension dừng sau profile hiện tại."
 
-        await self._ask("Dừng lượt follow đang chạy", action)
+        what = " và ".join(x for x, on in (("lượt quét", scan_on), ("lượt follow", follow_on)) if on)
+        await self._ask(f"Dừng {what} SMF đang chạy", action)
+
+    @staticmethod
+    def _scan_minutes(depth: int, max_profiles: int, pace: str, ratio_top: int) -> int:
+        per, every, rest = {"normal": (14, 10, 35), "slow": (22, 8, 60), "very_slow": (38, 6, 90)}[pace]
+        mins = lambda n: max(1, round((n * per + (n // every) * rest) / 60))  # noqa: E731
+        expect = 1 if depth == 1 else min(max_profiles, 21 if depth == 2 else max_profiles)
+        return mins(expect) + (mins(ratio_top) if depth >= 2 and ratio_top > 0 else 0)
+
+    async def _cmd_scan(self, args: List[str]) -> None:
+        from fastapi import HTTPException
+        from . import smf
+        if not args:
+            self._await_scan = time.time() + EDIT_WAIT
+            await asyncio.to_thread(self.send, (
+                "🔍 Gửi handle X cần quét, ví dụ: @dungmagicsquare\n"
+                "Có thể kèm: độ sâu (1-3, mặc định 1), max=30 (số profile tối đa), pace=slow|normal|very_slow, "
+                "ratio=40 (độ sâu ≥ 2: số SMF tầng cuối lấy followers/following, 0 = bỏ qua).\n"
+                "Ví dụ: @dungmagicsquare 2 max=40 pace=normal"))
+            return
+        try:
+            root = smf.parse_handle(args[0])
+        except HTTPException:
+            await asyncio.to_thread(self.send, "Handle không hợp lệ. Ví dụ: /scan @dungmagicsquare 2")
+            return
+        depth, max_p, pace, ratio = 1, 30, "slow", 40
+        try:
+            for a in args[1:]:
+                k, _, v = a.partition("=")
+                if a.isdigit():
+                    depth = int(a)
+                elif k == "depth":
+                    depth = int(v)
+                elif k == "max":
+                    max_p = int(v)
+                elif k == "pace":
+                    pace = v.lower()
+                elif k == "ratio":
+                    ratio = int(v)
+                else:
+                    raise ValueError(a)
+            if not (1 <= depth <= 3 and 1 <= max_p <= 200 and 0 <= ratio <= 1000 and pace in ("normal", "slow", "very_slow")):
+                raise ValueError("range")
+        except ValueError:
+            await asyncio.to_thread(self.send, "Tham số chưa đúng: độ sâu 1-3, max 1-200, pace=normal|slow|very_slow, ratio 0-1000. "
+                                    "Ví dụ: /scan @dungmagicsquare 2 max=40 pace=normal")
+            return
+        mins = self._scan_minutes(depth, max_p, pace, ratio)
+
+        async def action() -> str:
+            try:
+                r = smf.start_scan_run(root, depth, max_p, pace, ratio, pending_start=True)
+            except HTTPException as exc:
+                return f"⚠️ Không bắt đầu được: {exc.detail}"
+            self._scan_watch = {"id": r["id"], "t": time.time(), "warned": False}
+            return ("🔍 Đã tạo lượt quét. Extension trong Chrome sẽ nhận trong ≤ 30 giây (Chrome phải đang mở và đã đăng nhập X). "
+                    "Xong mình gửi kết quả kèm file Excel. Gõ /status để xem tiến độ.")
+
+        await self._ask(f"Quét SMF của @{root}: độ sâu {depth}, tối đa {max_p} profile, pace {pace}"
+                        + (f", lấy ratio {ratio} SMF tầng cuối" if depth >= 2 and ratio else "")
+                        + f".\nƯớc tính ~{mins} phút. Cần Chrome mở và đã đăng nhập X.", action)
+
+    async def _cmd_excel(self, args: List[str]) -> None:
+        from . import smf
+        path = await asyncio.to_thread(smf.master_workbook)
+        if path is None:
+            await asyncio.to_thread(self.send, "Chưa có lần quét nào để xuất Excel.")
+            return
+        await asyncio.to_thread(self.send_document, str(path), "📑 Excel tổng của tất cả SMF đã quét (kèm cột trạng thái follow).")
+
+    async def _watch_scan(self) -> None:
+        w = self._scan_watch
+        if not w:
+            return
+        from . import smf
+        snap = smf.scan_snapshot()
+        if not snap or snap["id"] != w["id"]:
+            self._scan_watch = None
+            return
+        if snap["status"] in ("done", "stopped", "stalled"):
+            self._scan_watch = None
+            n = len(snap["profiles"])
+            smfs = {x["handle"].lower() for p in snap["profiles"] for x in p["list"]}
+            counts = len(snap.get("counts") or {})
+            head = {"done": "✅ Quét xong", "stopped": "⏹ Quét dừng", "stalled": "⚠️ Quét ngừng giữa chừng"}[snap["status"]]
+            lines = [f"{head} @{snap['root']}: {n} profile đã quét, {len(smfs)} SMF khác nhau, "
+                     f"{counts} người có followers/following, {len(snap['failed'])} profile không có widget."]
+            if snap["status"] == "stalled":
+                lines.append("Extension ngừng phản hồi (Chrome đóng hoặc máy ngủ?).")
+            if snap.get("note"):
+                lines.append(f"Ghi chú: {snap['note']}")
+            await asyncio.to_thread(self.send, "\n".join(lines))
+            if n:
+                path = await asyncio.to_thread(smf.scan_workbook, snap["id"])
+                if path:
+                    await asyncio.to_thread(self.send_document, str(path), f"📑 Excel quét @{snap['root']}")
+        elif not snap.get("extension_seen") and not w["warned"] and time.time() - w["t"] > 90:
+            w["warned"] = True
+            await asyncio.to_thread(self.send, "⚠️ Extension chưa nhận lượt quét sau 90 giây. Chrome phải đang mở, đã đăng nhập X, "
+                                    "và extension phiên bản 1.6.0 trở lên (reload ở chrome://extensions).")
 
     async def _set_master(self, on: bool) -> str:
         from .content import runtime_config as rc

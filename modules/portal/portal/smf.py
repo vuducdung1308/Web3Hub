@@ -107,27 +107,78 @@ class JobIn(BaseModel):
     ratio_top: int = Field(default=40, ge=0, le=1000)  # depth>=2: fetch follower/following of the top-N unscanned SMFs afterwards (0 = off)
 
 
-@router.post("/jobs")
-def start_job(body: JobIn, request: Request, x_hub_action: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    _guard(request, x_hub_action, "smf-start")
-    root = body.root.strip().lstrip("@")
+def parse_handle(raw: str) -> str:
+    """'@name', 'name' or an x.com / twitter.com URL -> the bare handle; raises HTTPException(400)."""
+    root = raw.strip().lstrip("@")
     if "x.com/" in root or "twitter.com/" in root:
         root = root.rstrip("/").split("/")[-1].split("?")[0]
     if not HANDLE_RE.match(root):
         raise HTTPException(400, "invalid X handle")
+    return root
+
+
+def start_scan_run(root: str, depth: int = 1, max_profiles: int = 30, pace: str = "slow", ratio_top: int = 40,
+                   pending_start: bool = False) -> Dict[str, Any]:
+    """Create a scan job. `pending_start` marks one that nobody clicked 'Scan' for on the SMF page
+    (e.g. started from Telegram): the Chrome extension notices it on its 30 s alarm and starts it."""
+    root = parse_handle(root)
     global _job
     with _lock:
         if _job and _job["status"] in ("running", "stopping") and time.time() - _job["updated"] < 180:
             raise HTTPException(409, "a scan is already running")
         if _follow_active():
             raise HTTPException(409, "a follow run is in progress")
-        _job = {"id": uuid.uuid4().hex[:12], "root": root, "depth": body.depth, "max_profiles": body.max_profiles, "pace": body.pace, "ratio_top": body.ratio_top, "note": "",
+        _job = {"id": uuid.uuid4().hex[:12], "root": root, "depth": depth, "max_profiles": max_profiles, "pace": pace, "ratio_top": ratio_top, "note": "",
                 "status": "running", "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "started_file": time.strftime("%Y%m%d_%H%M%S"), "updated": time.time(),
-                "current": None, "profiles": [], "failed": [], "extension_seen": False,
+                "current": None, "profiles": [], "failed": [], "extension_seen": False, "pending_start": pending_start,
                 "counts": {}, "phase": "scan", "enrich_queue": [], "enrich_done": 0}
         _save(_job)
         return {"id": _job["id"]}
+
+
+def stop_scan_run() -> Optional[str]:
+    """Ask the running scan to stop; returns its status (None when there is no scan)."""
+    with _lock:
+        if not _job:
+            return None
+        if _job["status"] == "running":
+            _job["status"] = "stopping"
+        return _job["status"]
+
+
+def scan_snapshot() -> Optional[Dict[str, Any]]:
+    """The current scan (live view, 'stalled' when the extension went quiet), without the ranking."""
+    with _lock:
+        if _job is None:
+            return None
+        if _job["status"] in ("running", "stopping") and time.time() - _job["updated"] > 180:
+            _job["status"] = "stalled"
+        return {k: v for k, v in _job.items() if k not in ("started_file",)}
+
+
+def scan_workbook(job_id: str) -> Optional[Path]:
+    """Build the Excel file of one scan (None if it has no profiles)."""
+    with _lock:
+        job = _job if (_job and _job["id"] == job_id) else _latest_from_disk()
+        if not job or job["id"] != job_id or not job["profiles"] or DATA_DIR is None:
+            return None
+        profiles, counts = list(job["profiles"]), dict(job.get("counts") or {})
+        name = f"SMF_{job['root']}_{job['started_file']}.xlsx"
+    return _xlsx_module().build_workbook(profiles, DATA_DIR / name, counts)
+
+
+def master_workbook() -> Optional[Path]:
+    jobs = _all_jobs()
+    if not jobs or DATA_DIR is None:
+        return None
+    return _xlsx_module().build_master_workbook(jobs, DATA_DIR / f"SMF_ALL_{time.strftime('%Y%m%d_%H%M%S')}.xlsx", _ledger())
+
+
+@router.post("/jobs")
+def start_job(body: JobIn, request: Request, x_hub_action: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    _guard(request, x_hub_action, "smf-start")
+    return start_scan_run(body.root, body.depth, body.max_profiles, body.pace, body.ratio_top)
 
 
 @router.get("/jobs/current")
@@ -168,6 +219,7 @@ def job_event(job_id: str, ev: EventIn, request: Request,
         job = _job
         job["updated"] = time.time()
         job["extension_seen"] = True
+        job["pending_start"] = False      # the extension has taken it
         stop = job["status"] == "stopping"
         if ev.type == "current" and HANDLE_RE.match(ev.handle):
             job["current"] = ev.handle

@@ -183,16 +183,23 @@ async function runFollow() {
   }
 }
 
-// A follow run can also be queued from Telegram (no page to click): look for one every 30 s.
-// Only follow runs are picked up this way — scans still start from the SMF page.
+// Runs queued from Telegram (no page to click) are picked up here, every 30 s: a follow run, or a scan the
+// hub marked `pending_start` (only those: a scan that is merely "running" is never restarted from here).
 chrome.alarms.create('smf-follow-poll', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== 'smf-follow-poll' || running) return;
   try {
-    const { job } = await hubGet('/api/hub/smf/follow/current');
-    if (!job || job.status !== 'running' || running) return;
-    running = true;
-    runFollow().catch(() => {}).finally(() => { running = false; });
+    const f = (await hubGet('/api/hub/smf/follow/current')).job;
+    if (f && f.status === 'running' && !running) {
+      running = true;
+      runFollow().catch(() => {}).finally(() => { running = false; });
+      return;
+    }
+    const s = (await hubGet('/api/hub/smf/jobs/current')).job;
+    if (s && s.status === 'running' && s.pending_start && !running) {
+      running = true;
+      runJob().catch(() => {}).finally(() => { running = false; });
+    }
   } catch (_) { /* hub not running */ }
 });
 

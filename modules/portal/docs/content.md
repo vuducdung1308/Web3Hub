@@ -280,7 +280,10 @@ failure only redoes the account that failed.
 | `/post acc2` | same for account 2 |
 | `/post #Hashtag [acc2]` | a post about exactly that hashtag (the writer may still refuse a non-crypto one) |
 | `/post news`, `/post signals` | the news / signals pipelines now |
-| `/follow`, `/follow_stop` | queue / stop one SMF follow run (15 people). The Chrome extension (>= 1.5.0) looks for a queued run every 30 s, so Chrome must be open and logged in to X; the bot reports the result. |
+| `/scan @handle [depth 1-3] [max=30] [pace=slow] [ratio=40]` | scan the Kaito Top Smart Followers of an X account (plain `/scan` asks for the handle). The hub marks the job `pending_start`; the Chrome extension (>= 1.6.0) picks it up on its 30 s alarm. When it ends the bot sends the result summary and the scan's Excel file. |
+| `/excel` | sends the master Excel of every saved scan (with the follow-status columns) |
+| `/follow` | queue one SMF follow run (15 people, ratio < 2); the extension picks it up like a scan and the bot reports the result |
+| `/smf_stop` (alias `/follow_stop`) | stop the running scan and/or follow run |
 | `/pause`, `/resume` | the master Auto-posting switch |
 | `/edit` (or ✏️ under a draft) | edit a draft's text: type the new text, or ask the AI to revise it ("shorter", "add a risk warning"); ↩ Hoàn tác undoes the last change |
 | `/image` (or 🖼 Đổi ảnh under a draft) | change a draft's picture: 🔄 redraw from the same idea, 🎨 redraw on your request ("add a whale", "change the title to …" — the AI revises the image brief first), 📤 send your own picture (replaces), ➕ add one, 🗑 remove. Just sending a picture also attaches it to the pending draft (or asks which draft when several wait; reply to a draft to target it). ↩ Hoàn tác restores the previous picture and brief too. |
