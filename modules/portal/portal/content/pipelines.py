@@ -26,7 +26,7 @@ from .coin_tags import extract_cashtags
 from .cost_tracker import record_image_cost
 from .hot_movers import fetch_hot_movers
 from .hot_movers_writer import generate_hot_movers_post
-from .image_style import compose_prompt
+from .image_style import compose_prompt, safe_brief
 from .image_generator import (
     generate_cover_image,
     generate_cover_image_gemini,
@@ -98,8 +98,24 @@ def _with_hot_coin_tag(cfg: ContentSettings, post_text: str) -> str:
 
 
 def _make_cover_image(cfg: ContentSettings, prompt: str) -> Path | None:
+    """Cover image for a post, or None. A refusal/empty answer from the model gets one retry with a plainer
+    brief (the usual cause is a real company name or an odd scene in the first one)."""
     if not (cfg.generate_images and prompt):
         return None
+    path = _make_cover_image_once(cfg, prompt)
+    if path is None and cfg.image_provider != "pollinations":
+        path = _make_cover_image_once(cfg, safe_brief(prompt))
+        if path:
+            log.info("cover image: the plainer retry brief worked")
+    return path
+
+
+def make_cover_image(cfg: ContentSettings, brief: str) -> Path | None:
+    """Public entry used by the Telegram 'redraw image' button."""
+    return _make_cover_image(cfg, brief)
+
+
+def _make_cover_image_once(cfg: ContentSettings, prompt: str) -> Path | None:
     out_path = IMAGES_DIR / f"{uuid4().hex}.png"
     prompt = compose_prompt(prompt, style=cfg.image_style, provider=cfg.image_provider, language=cfg.content_language,
                             ratio=cfg.gemini_image_aspect_ratio, mascot=cfg.image_mascot)
@@ -128,7 +144,7 @@ def _make_cover_image(cfg: ContentSettings, prompt: str) -> Path | None:
         record_image_cost(cfg.image_provider, model_used)
         return path
     except Exception as exc:
-        log.warning("cover image generation failed (%s) — posting without one", exc)
+        log.warning("cover image generation failed (%s)", exc)
         return None
 
 
@@ -153,7 +169,7 @@ def _publish(
                 "images": [str(p) for p in (image_paths or [])], "coin_symbol": coin_symbol,
                 "use_extension": use_extension}
         d = approval.queue(kind=meta["kind"], pipeline=meta["pipeline"], title=meta["title"], text=post_text,
-                           items=[item], source_url=meta.get("source_url", ""))
+                           items=[item], source_url=meta.get("source_url", ""), image_prompt=meta.get("image_prompt", ""))
         if d is None:
             return False, "not posted: approval is required but Telegram is not available"
         return False, f"{approval.QUEUED} (draft {d['id']})"
@@ -208,7 +224,8 @@ def run_news(cfg: ContentSettings, telegram=None) -> str:
         first_coin = first_coin.lstrip("$") if first_coin else None
         posted, note = _publish(
             cfg, post_text, image_paths=[str(cover)] if cover else None, coin_symbol=first_coin,
-            meta={"kind": "news", "pipeline": "news", "title": rewritten.title, "source_url": item.url},
+            meta={"kind": "news", "pipeline": "news", "title": rewritten.title, "source_url": item.url,
+                  "image_prompt": rewritten.image_prompt},
         )
         if approval.is_queued(note):
             mark_posted(item.url)               # drafted: never write the same article twice
@@ -294,7 +311,8 @@ def _try_trending_topic_locked(
             cfg, post.body, image_paths=[str(cover)] if cover else None, coin_symbol=first_coin,
             square_api_key=square_api_key, use_extension=use_extension,
             meta={"kind": "trending", "pipeline": pipeline or ("hot_movers_acc2" if account_label else "hot_movers"),
-                  "title": post.title, "source_url": f"trending-topic-{topic['hashtag']}{account_label}"},
+                  "title": post.title, "source_url": f"trending-topic-{topic['hashtag']}{account_label}",
+                  "image_prompt": post.image_prompt if attach_image else ""},
         )
         if approval.is_queued(note):
             dedupe[topic["hashtag"]] = datetime.now(timezone.utc).isoformat()   # drafted: do not pick it again
@@ -353,7 +371,8 @@ def run_hot_movers(cfg: ContentSettings, telegram=None) -> str:
     first_coin = movers["gainers"][0].base
     posted, note = _publish(
         cfg, post_text, image_paths=[str(cover)] if cover else None, coin_symbol=first_coin,
-        meta={"kind": "hot_movers", "pipeline": "hot_movers", "title": post.title, "source_url": "binance-24hr-ticker"},
+        meta={"kind": "hot_movers", "pipeline": "hot_movers", "title": post.title, "source_url": "binance-24hr-ticker",
+              "image_prompt": post.image_prompt},
     )
     if approval.is_queued(note):
         return f"{post.title} -> {note}"
@@ -410,7 +429,7 @@ def run_hot_movers_acc2(cfg: ContentSettings, telegram=None) -> str:
         cfg, post_text, image_paths=[str(cover)] if cover else None, coin_symbol=None,
         square_api_key=cfg.binance_square_api_key_2, use_extension=False,
         meta={"kind": "hot_movers", "pipeline": "hot_movers_acc2", "title": post.title,
-              "source_url": "binance-24hr-ticker-acc2"},
+              "source_url": "binance-24hr-ticker-acc2", "image_prompt": post.image_prompt},
     )
     if approval.is_queued(note):
         return f"acc2: {post.title} -> {note}"
@@ -630,8 +649,9 @@ def run_signals_auto(cfg: ContentSettings, telegram=None) -> str:
         signal = compute_entry_signal(symbol, tf, candles)
         if signal is None:
             continue
-        if best is None or signal.confidence > best[0]:
-            best = (signal.confidence, symbol, signal)
+        rank = signal.adx_value          # TradeSignal has no "confidence": prefer the strongest trend
+        if best is None or rank > best[0]:
+            best = (rank, symbol, signal)
 
     if best is not None:
         _, symbol, signal = best

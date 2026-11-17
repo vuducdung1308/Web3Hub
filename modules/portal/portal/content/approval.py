@@ -124,7 +124,7 @@ def claim(draft_id: str, new_status: str) -> Optional[Dict[str, Any]]:
 
 
 def queue(*, kind: str, pipeline: str, title: str, text: str, items: List[Dict[str, Any]],
-          source_url: str = "", ttl_hours: Optional[float] = None) -> Optional[Dict[str, Any]]:
+          source_url: str = "", ttl_hours: Optional[float] = None, image_prompt: str = "") -> Optional[Dict[str, Any]]:
     """Save a draft and show it to the owner. Returns None (nothing saved) if approval is
     unavailable or the owner could not be reached."""
     if _notifier is None:
@@ -132,7 +132,7 @@ def queue(*, kind: str, pipeline: str, title: str, text: str, items: List[Dict[s
     ttl = ttl_hours if ttl_hours is not None else TTL_HOURS.get(kind, DEFAULT_TTL_HOURS)
     draft = {"id": uuid4().hex[:8], "created": time.time(), "expires": time.time() + ttl * 3600,
              "status": "pending", "kind": kind, "pipeline": pipeline, "title": title, "text": text,
-             "items": items, "source_url": source_url, "msg_id": None, "result": ""}
+             "items": items, "source_url": source_url, "msg_id": None, "result": "", "image_prompt": image_prompt}
     save(draft)
     try:
         ok = _notifier(draft)

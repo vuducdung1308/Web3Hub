@@ -58,6 +58,16 @@ def _parse(brief: str) -> tuple[str, str, list[str]]:
     return (h.group(1).strip() if h else ""), scene, [x.strip() for x in labels][:3]
 
 
+def safe_brief(brief: str, headline_fallback: str = "") -> str:
+    """A plainer brief for a retry after the model refused the first one (real company names and
+    specific scenes are the usual trigger): same headline, generic cartoon scene, no labels."""
+    headline, _, _ = _parse(brief)
+    headline = headline or headline_fallback
+    return (f'HEADLINE: "{headline}"\n' if headline else "") + (
+        "SCENE: a friendly cartoon bull and bear beside a few generic round coin tokens and a simple chart arrow, "
+        "clean and cheerful, no brands, no real companies.")
+
+
 def compose_prompt(brief: str, *, style: str, provider: str, language: str = "en", ratio: str = "16:9",
                    mascot: str = "") -> str:
     """The final text sent to the image model."""

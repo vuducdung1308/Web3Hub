@@ -16,8 +16,10 @@ only ever listens to the one chat in TELEGRAM_CHAT_ID; every other chat is ignor
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import logging
+import re
 import time
 import uuid
 from pathlib import Path
@@ -26,6 +28,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 import requests
 
 from .content import approval
+from .content.state import DATA_DIR
 
 log = logging.getLogger("portal.telegram")
 
@@ -36,7 +39,8 @@ CONFIRM_TTL = 300
 
 COMMANDS = [
     ("post", "Viết bài (nháp để duyệt): /post [#hashtag] [acc2] | news | signals"),
-    ("edit", "Sửa bài nháp: tự gõ lại hoặc nhờ AI sửa"),
+    ("edit", "Sửa bài nháp: nội dung, AI sửa, thay/thêm/bỏ ảnh"),
+    ("image", "Đổi ảnh của bản nháp: vẽ lại, vẽ theo yêu cầu, hoặc gửi ảnh của bạn"),
     ("follow", "Chạy follow SMF (ratio < 2, 15 người)"),
     ("follow_stop", "Dừng lượt follow đang chạy"),
     ("status", "Trạng thái các pipeline, nháp, follow"),
@@ -51,15 +55,27 @@ COMMANDS = [
 # so each label maps to a command (or to the hashtag prompt).
 MENU = [
     ["📝 Đăng bài", "🏷 Bài theo hashtag"],
-    ["✏️ Sửa bài", "📋 Bản nháp"],
-    ["👥 Follow SMF", "⏹ Dừng follow"],
-    ["📊 Trạng thái", "⏸ Tạm dừng", "▶️ Bật lại"],
+    ["🖼 Đổi ảnh", "✏️ Sửa bài"],
+    ["📋 Bản nháp", "👥 Follow SMF"],
+    ["⏹ Dừng follow", "📊 Trạng thái"],
+    ["⏸ Tạm dừng", "▶️ Bật lại"],
 ]
+UPLOAD_DIR = DATA_DIR / "images"
+PHOTO_DEBOUNCE = 3.0           # an album arrives as several updates: wait until they all are in
+PHOTO_WAIT = 300           # how long a photo that could belong to several drafts waits for you to pick one
 MENU_COMMANDS = {
-    "📝 Đăng bài": "/post", "✏️ Sửa bài": "/edit", "👥 Follow SMF": "/follow", "⏹ Dừng follow": "/follow_stop",
+    "📝 Đăng bài": "/post", "✏️ Sửa bài": "/edit", "🖼 Đổi ảnh": "/image", "👥 Follow SMF": "/follow", "⏹ Dừng follow": "/follow_stop",
     "📊 Trạng thái": "/status", "📋 Bản nháp": "/drafts", "⏸ Tạm dừng": "/pause", "▶️ Bật lại": "/resume",
 }
 EDIT_WAIT = 600
+
+BRIEF_SYSTEM_PROMPT = (
+    "You revise the brief of a cartoon-infographic cover image for a crypto social post. The brief has three parts: "
+    'HEADLINE: "<3-6 words>", SCENE: <what the cartoon characters do>, LABELS: up to 3 short quoted callouts. Apply the '
+    "owner's change request (it may be in any language) and return the complete revised brief in the same three-part "
+    'format as ONLY a JSON object {"brief": "<revised brief>"}. Keep the HEADLINE and LABELS in the language they are '
+    "already in unless the request asks otherwise. At most 3 labels, each at most 4 words. Never invent numbers or "
+    "prices; no real people's faces, no real company logos.")
 
 EDIT_SYSTEM_PROMPT = (
     "You edit a Binance Square post for its owner. Apply the owner's instruction to the post and reply with ONLY a "
@@ -69,6 +85,7 @@ EDIT_SYSTEM_PROMPT = (
     "not-financial-advice line. No markdown (no **, no *, no # headings, no backticks). Never invent numbers, prices or "
     "facts that are not in the original post or the instruction.")
 HASHTAG_BUTTON = "🏷 Bài theo hashtag"
+IMAGE_MIME_PREFIX = "image/"
 HASHTAG_WAIT = 120
 
 HELP = """Lệnh (mọi lệnh làm thay đổi gì đều hỏi xác nhận trước):
@@ -78,6 +95,7 @@ HELP = """Lệnh (mọi lệnh làm thay đổi gì đều hỏi xác nhận tr�
 /post #Hashtag [acc2] — viết bài về đúng hashtag bạn chọn
 /post news — bài tin tức
 /post signals — quét tín hiệu giao dịch
+/image — đổi ảnh của bản nháp: vẽ lại bằng AI, vẽ theo yêu cầu của bạn, hoặc gửi ảnh bạn tự tạo
 /edit — sửa bản nháp: tự gõ lại hoặc nhờ AI sửa theo yêu cầu ("ngắn hơn", "thêm cảnh báo rủi ro"...)
 /follow — chạy 1 lượt follow SMF (ratio < 2, tối đa 15 người)
 /follow_stop — dừng lượt follow
@@ -85,7 +103,8 @@ HELP = """Lệnh (mọi lệnh làm thay đổi gì đều hỏi xác nhận tr�
 /status — trạng thái
 /drafts — gửi lại các bản nháp chờ duyệt
 
-Bài viết nào cũng gửi về đây dưới dạng bản nháp (kèm ảnh): bấm ✅ Đăng để đăng lên Square, ❌ Bỏ để huỷ. Muốn sửa: bấm ✏️ Sửa dưới bản nháp (hoặc nút ✏️ Sửa bài), hoặc trả lời (reply) tin nháp bằng nội dung mới."""
+Bài viết nào cũng gửi về đây dưới dạng bản nháp (kèm ảnh): bấm ✅ Đăng để đăng lên Square, ❌ Bỏ để huỷ. Đổi ảnh: bấm 🖼 Đổi ảnh dưới bản nháp (vẽ lại / vẽ theo yêu cầu / gửi ảnh của bạn), hoặc cứ gửi ảnh vào chat — ảnh sẽ gắn vào bản nháp đang chờ.
+Muốn sửa: bấm ✏️ Sửa dưới bản nháp (hoặc nút ✏️ Sửa bài), hoặc trả lời (reply) tin nháp bằng nội dung mới."""
 
 
 class TelegramError(RuntimeError):
@@ -107,6 +126,10 @@ class TelegramControl:
         self._task: Optional[asyncio.Task] = None
         self._warned_chats: set = set()
         self._await_tag = 0.0          # until when the next plain message is taken as a hashtag
+        self._photos: Dict[str, Any] = {"paths": [], "caption": "", "reply_to": None, "acc2": False}   # incoming album buffer
+        self._photo_task: Optional[asyncio.Task] = None
+        self._drawing: set = set()      # draft ids whose image is being redrawn
+        self._photo_wait: Optional[Dict[str, Any]] = None   # photo(s) received while several drafts wait: pick which one
         self._edit: Optional[Dict[str, Any]] = None   # {"id", "mode": "manual"|"ai", "expires"}: the next plain message edits that draft
 
     @property
@@ -175,8 +198,9 @@ class TelegramControl:
     # ------------------------------------------------------------------ drafts
     @staticmethod
     def _draft_markup(d: dict) -> list:
-        row2 = [{"text": "✏️ Sửa", "callback_data": f"ed:{d['id']}"}]
-        if d.get("prev_text"):
+        row2 = [{"text": "✏️ Sửa", "callback_data": f"ed:{d['id']}"},
+                {"text": "🖼 Đổi ảnh", "callback_data": f"ix:{d['id']}"}]
+        if d.get("prev"):
             row2.append({"text": "↩ Hoàn tác", "callback_data": f"un:{d['id']}"})
         return [[{"text": "✅ Đăng", "callback_data": f"ap:{d['id']}"},
                  {"text": "❌ Bỏ", "callback_data": f"rj:{d['id']}"}], row2]
@@ -185,7 +209,9 @@ class TelegramControl:
     def _draft_text(d: dict) -> str:
         where = "+".join(it.get("label", "?") for it in d["items"])
         hours = max(1, round((d["expires"] - time.time()) / 3600))
-        return (f"📝 Bản nháp #{d['id']} · {d['kind']} · {where} · hết hạn sau ~{hours}h\n\n{d['text']}\n\n"
+        no_image = bool(d.get("image_prompt")) and not any(it.get("images") for it in d["items"])
+        warn = "⚠️ Chưa có ảnh minh họa (tạo ảnh bị lỗi) — bấm 🖼 Đổi ảnh để vẽ lại hoặc gửi ảnh của bạn.\n" if no_image else ""
+        return (f"📝 Bản nháp #{d['id']} · {d['kind']} · {where} · hết hạn sau ~{hours}h\n{warn}\n{d['text']}\n\n"
                 f"✏️ Sửa: bấm nút Sửa hoặc trả lời tin này · ✅ để đăng lên Square.")
 
     def notify_draft(self, d: dict) -> bool:
@@ -322,7 +348,12 @@ class TelegramControl:
                 await asyncio.to_thread(self.answer, cq["id"])
         elif "message" in u:
             m = u["message"]
-            if self._authorized(m.get("chat") or {}) and not (m.get("from") or {}).get("is_bot") and m.get("text"):
+            if not (self._authorized(m.get("chat") or {}) and not (m.get("from") or {}).get("is_bot")):
+                return
+            doc = m.get("document") or {}
+            if m.get("photo") or str(doc.get("mime_type", "")).startswith(IMAGE_MIME_PREFIX):
+                await self._on_photo(m)
+            elif m.get("text"):
                 await self._on_message(m)
 
     async def _on_message(self, m: dict) -> None:
@@ -359,7 +390,7 @@ class TelegramControl:
         log.info("telegram command /%s %s", cmd, " ".join(args))
         handler = {"start": self._cmd_menu, "menu": self._cmd_menu, "help": self._cmd_help, "status": self._cmd_status,
                    "drafts": self._cmd_drafts, "post": self._cmd_post, "follow": self._cmd_follow,
-                   "follow_stop": self._cmd_follow_stop, "edit": self._cmd_edit, "pause": self._cmd_pause, "resume": self._cmd_resume}.get(cmd)
+                   "follow_stop": self._cmd_follow_stop, "edit": self._cmd_edit, "image": self._cmd_image, "pause": self._cmd_pause, "resume": self._cmd_resume}.get(cmd)
         if handler is None:
             await asyncio.to_thread(self.send, "Lệnh không có. Gõ /help để xem danh sách.")
             return
@@ -418,20 +449,60 @@ class TelegramControl:
                 f"✍️ Gửi NỘI DUNG MỚI của bài #{arg} (thay toàn bộ bài hiện tại)." if kind == "em" else
                 f"🤖 Gửi YÊU CẦU sửa cho bài #{arg}, ví dụ: \"ngắn lại còn 3 câu\", \"thêm cảnh báo rủi ro\", "
                 f"\"giọng thận trọng hơn\", \"dịch sang tiếng Việt\"."))
+        elif kind == "ix":
+            await asyncio.to_thread(self.answer, cq["id"])
+            await self._pick_image_mode(arg)
+        elif kind == "iy":
+            d = approval.get(arg)
+            if not d or d["status"] != "pending" or not d.get("image_prompt"):
+                await asyncio.to_thread(self.answer, cq["id"], "Bản nháp này không vẽ lại được.", True)
+                return
+            await asyncio.to_thread(self.answer, cq["id"])
+            self._edit = {"id": arg, "mode": "img_ai", "expires": time.time() + EDIT_WAIT}
+            await asyncio.to_thread(self.send, (
+                f"🎨 Gửi YÊU CẦU cho ảnh của bài #{arg}, ví dụ: \"thêm một con cá voi\", \"đổi tiêu đề thành Whales Are Back\", "
+                f"\"tông màu tối hơn\", \"bỏ hết chữ ở nhãn\"."))
+        elif kind == "pa":
+            w, self._photo_wait = self._photo_wait, None
+            if not w or w["expires"] < time.time():
+                await asyncio.to_thread(self.answer, cq["id"], "Ảnh đã hết hạn — gửi lại.", True)
+                return
+            d = approval.get(arg)
+            if not d or d["status"] != "pending":
+                await asyncio.to_thread(self.answer, cq["id"], "Bản nháp không còn chờ duyệt.", True)
+                return
+            await asyncio.to_thread(self.answer, cq["id"], "Đã gắn ảnh")
+            await self._change(arg, images_fn=lambda old: list(w["paths"]), reshow_images=True)
+        elif kind in ("ei", "ej", "ek"):
+            d = approval.get(arg)
+            if not d or d["status"] != "pending":
+                await asyncio.to_thread(self.answer, cq["id"], "Bản nháp không còn chờ duyệt.", True)
+                return
+            await asyncio.to_thread(self.answer, cq["id"])
+            if kind == "ek":
+                await self._change(arg, images_fn=lambda old: [], reshow_images=False)
+                return
+            self._edit = {"id": arg, "mode": "img_replace" if kind == "ei" else "img_add", "expires": time.time() + EDIT_WAIT}
+            await asyncio.to_thread(self.send, "🖼 Gửi ảnh của bạn vào đây (có thể gửi nhiều ảnh một lần). " + (
+                "Ảnh mới sẽ THAY ảnh hiện tại của bài." if kind == "ei" else "Ảnh mới sẽ được THÊM vào các ảnh hiện có."))
+        elif kind == "ig":
+            d = approval.get(arg)
+            if not d or d["status"] != "pending" or not d.get("image_prompt"):
+                await asyncio.to_thread(self.answer, cq["id"], "Không vẽ lại được bản nháp này.", True)
+                return
+            if arg in self._drawing:
+                await asyncio.to_thread(self.answer, cq["id"], "Đang vẽ rồi, đợi chút…")
+                return
+            await asyncio.to_thread(self.answer, cq["id"], "Đang vẽ lại ảnh (~20 giây, ~$0.07)…")
+            self._drawing.add(arg)
+            self._spawn(self._redraw(arg, None))
         elif kind == "un":
             d = approval.get(arg)
-            if not d or d["status"] != "pending" or not d.get("prev_text"):
+            if not d or d["status"] != "pending" or not d.get("prev"):
                 await asyncio.to_thread(self.answer, cq["id"], "Không có gì để hoàn tác.", True)
                 return
             await asyncio.to_thread(self.answer, cq["id"], "Đã hoàn tác")
-            await self._replace_text(d, d["prev_text"])
-        elif kind == "rj":
-            d = approval.claim(arg, "rejected")
-            if not d:
-                await asyncio.to_thread(self.answer, cq["id"], "Bản nháp không còn chờ duyệt.", True)
-                return
-            await asyncio.to_thread(self.answer, cq["id"], "Đã bỏ")
-            await asyncio.to_thread(self.edit, mid, f"❌ Đã bỏ #{d['id']} — không đăng.\n\n{d['text']}")
+            await self._undo(arg)
 
     async def _run_action(self, c: dict, mid: Optional[int]) -> None:
         log.info("telegram confirmed: %s", c["desc"].splitlines()[0])
@@ -486,6 +557,14 @@ class TelegramControl:
         if not d or d["status"] != "pending":
             await asyncio.to_thread(self.send, "Bản nháp này không còn chờ duyệt.", None, reply_mid)
             return
+        if e["mode"] == "img_ai":
+            if d["id"] in self._drawing:
+                await asyncio.to_thread(self.send, "Đang vẽ rồi, đợi chút…", None, reply_mid)
+                return
+            self._drawing.add(d["id"])
+            await asyncio.to_thread(self.send, "🎨 Đang vẽ lại theo yêu cầu (~20–30 giây, ~$0.07)…", None, reply_mid)
+            self._spawn(self._redraw(d["id"], text))
+            return
         if e["mode"] == "ai":
             await asyncio.to_thread(self.send, "🤖 Đang sửa theo yêu cầu…", None, reply_mid)
             try:
@@ -500,17 +579,205 @@ class TelegramControl:
         await self._replace_text(d, text)
 
     async def _replace_text(self, d: dict, new_text: str) -> None:
-        """Swap the draft's text and show the new version as a fresh message (the old one is closed)."""
-        fresh = approval.get(d["id"])
+        await self._change(d["id"], text=new_text)
+
+    async def _change(self, draft_id: str, *, text: Optional[str] = None,
+                      images_fn: Optional[Callable[[List[str]], List[str]]] = None, reshow_images: bool = False,
+                      image_prompt: Optional[str] = None) -> None:
+        """Change a pending draft's text and/or images (one undo step is kept) and show the new version."""
+        fresh = approval.get(draft_id)
         if not fresh or fresh["status"] != "pending":
             return
-        old_mid = fresh.get("msg_id")
-        fresh["prev_text"], fresh["text"] = fresh["text"], new_text
+        fresh["prev"] = {"text": fresh["text"], "images": [list(it.get("images", [])) for it in fresh["items"]],
+                         "image_prompt": fresh.get("image_prompt", "")}
+        if text is not None:
+            fresh["text"] = text
+        if image_prompt is not None:
+            fresh["image_prompt"] = image_prompt
+        if images_fn is not None:
+            for it in fresh["items"]:
+                it["images"] = images_fn(list(it.get("images", [])))
         approval.save(fresh)
-        fresh["msg_id"] = await asyncio.to_thread(self.send, self._draft_text(fresh), self._draft_markup(fresh))
+        await self._reshow(fresh, images=images_fn is not None)
+
+    async def _undo(self, draft_id: str) -> None:
+        fresh = approval.get(draft_id)
+        if not fresh or fresh["status"] != "pending" or not fresh.get("prev"):
+            return
+        prev, fresh["prev"] = fresh["prev"], None
+        fresh["text"] = prev["text"]
+        fresh["image_prompt"] = prev.get("image_prompt", fresh.get("image_prompt", ""))
+        for it, imgs in zip(fresh["items"], prev["images"]):
+            it["images"] = imgs
         approval.save(fresh)
+        await self._reshow(fresh, images=True)
+
+    async def _reshow(self, d: dict, images: bool) -> None:
+        """Post the draft again as a fresh message (images first when they changed); close the old message."""
+        old_mid = d.get("msg_id")
+        if images:
+            await asyncio.to_thread(self._safe_send_images, [p for it in d["items"] for p in it.get("images", [])])
+        d["msg_id"] = await asyncio.to_thread(self.send, self._draft_text(d), self._draft_markup(d))
+        approval.save(d)
         if old_mid:
-            await asyncio.to_thread(self.edit, old_mid, f"✏️ Đã sửa #{fresh['id']} — bản mới ở tin bên dưới.")
+            await asyncio.to_thread(self.edit, old_mid, f"✏️ Đã sửa #{d['id']} — bản mới ở tin bên dưới.")
+
+    def _safe_send_images(self, paths: List[str]) -> None:
+        try:
+            self.send_images(paths)
+        except Exception:
+            log.exception("could not send images")
+
+    # ------------------------------------------------------------------ photos from the owner
+    def _download(self, file_id: str) -> bytes:
+        info = self._call("getFile", file_id=file_id)
+        r = requests.get(f"https://api.telegram.org/file/bot{self.token}/{info['file_path']}", timeout=40)
+        r.raise_for_status()
+        return r.content
+
+    def _save_upload(self, data: bytes) -> str:
+        """Store an uploaded image as PNG (JPEG when large) so Square always gets a format it accepts."""
+        from PIL import Image
+        img = Image.open(io.BytesIO(data))
+        img = img.convert("RGB") if img.mode not in ("RGB", "RGBA") else img
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        path = UPLOAD_DIR / f"own_{uuid.uuid4().hex[:12]}.png"
+        img.save(path, "PNG")
+        if path.stat().st_size > 4_000_000:
+            path.unlink()
+            path = path.with_suffix(".jpg")
+            img.convert("RGB").save(path, "JPEG", quality=90)
+        return str(path)
+
+    # ------------------------------------------------------------------ changing a draft's picture
+    async def _cmd_image(self, args: List[str]) -> None:
+        pend = approval.pending()
+        if not pend:
+            await asyncio.to_thread(self.send, "Không có bản nháp nào đang chờ để đổi ảnh. Dùng 📝 Đăng bài để tạo bài mới.")
+        elif len(pend) == 1:
+            await self._pick_image_mode(pend[0]["id"])
+        else:
+            rows = [[{"text": f"#{d['id']} · {d['kind']} · {d['title'][:30]}", "callback_data": f"ix:{d['id']}"}] for d in pend[:8]]
+            await asyncio.to_thread(self.send, "Đổi ảnh cho bản nháp nào?", rows)
+
+    async def _pick_image_mode(self, draft_id: str) -> None:
+        d = approval.get(draft_id)
+        if not d or d["status"] != "pending":
+            await asyncio.to_thread(self.send, "Bản nháp này không còn chờ duyệt.")
+            return
+        rows = []
+        if d.get("image_prompt"):
+            rows.append([{"text": "🔄 Vẽ lại (AI)", "callback_data": f"ig:{d['id']}"},
+                         {"text": "🎨 Vẽ theo yêu cầu", "callback_data": f"iy:{d['id']}"}])
+        rows.append([{"text": "📤 Gửi ảnh của tôi", "callback_data": f"ei:{d['id']}"},
+                     {"text": "➕ Thêm ảnh", "callback_data": f"ej:{d['id']}"},
+                     {"text": "🗑 Bỏ ảnh", "callback_data": f"ek:{d['id']}"}])
+        await asyncio.to_thread(self.send, f"🖼 Đổi ảnh cho bản nháp #{d['id']} ({d['kind']}): {d['title'][:60]}\n"
+                                "• Vẽ lại: AI vẽ một ảnh mới từ cùng ý tưởng (~$0.07)\n"
+                                "• Vẽ theo yêu cầu: bạn mô tả điều muốn đổi, AI vẽ lại (~$0.07)\n"
+                                "• Gửi ảnh của tôi: bạn tự gửi ảnh, thay ảnh hiện tại (gửi nhiều ảnh cũng được)", rows)
+
+    def _ai_revise_brief(self, brief: str, instruction: str) -> str:
+        from .content.ai_json import generate_json
+        cfg = self.poller.content
+        key = cfg.gemini_api_key if cfg.hot_movers_text_provider == "gemini" else cfg.openai_api_key
+        if not key:
+            raise RuntimeError(f"no API key for {cfg.hot_movers_text_provider}")
+        payload = generate_json(cfg.hot_movers_text_provider, BRIEF_SYSTEM_PROMPT,
+                                f"CURRENT BRIEF:\n{brief}\n\nCHANGE REQUEST (may be in any language):\n{instruction}",
+                                key, cfg.hot_movers_text_model)
+        new = str(payload.get("brief", "")).strip()
+        if "SCENE" not in new.upper():
+            raise RuntimeError("the model did not return a valid brief")
+        return new
+
+    async def _redraw(self, draft_id: str, request: Optional[str]) -> None:
+        """Draw a new cover for a draft: from its stored brief, or from the brief revised by the owner's request."""
+        from .content import pipelines
+        try:
+            d = approval.get(draft_id)
+            if not d or d["status"] != "pending":
+                return
+            brief = d["image_prompt"]
+            if request:
+                try:
+                    brief = await asyncio.to_thread(self._ai_revise_brief, brief, request)
+                except Exception as exc:
+                    log.exception("brief revision failed")
+                    await asyncio.to_thread(self.send, f"⚠️ AI không hiểu yêu cầu đổi ảnh: {exc}. Ảnh giữ nguyên.")
+                    return
+            path = await asyncio.to_thread(pipelines.make_cover_image, self.poller.content, brief)
+            if path is None:
+                await asyncio.to_thread(self.send, "⚠️ Vẽ ảnh lỗi (mô hình từ chối hoặc không trả ảnh). Ảnh giữ nguyên. "
+                                        "Bạn có thể gửi ảnh của mình: 🖼 Đổi ảnh → 📤 Gửi ảnh của tôi.")
+                return
+            await self._change(draft_id, images_fn=lambda old: [str(path)], reshow_images=True, image_prompt=brief)
+        finally:
+            self._drawing.discard(draft_id)
+
+    async def _on_photo(self, m: dict) -> None:
+        if time.time() - m.get("date", 0) > STALE_COMMAND_SECONDS:
+            return
+        doc = m.get("document") or {}
+        file_id = doc["file_id"] if doc else m["photo"][-1]["file_id"]       # last photo size = the largest
+        try:
+            path = await asyncio.to_thread(lambda: self._save_upload(self._download(file_id)))
+        except Exception as exc:
+            log.exception("photo download failed")
+            await asyncio.to_thread(self.send, f"⚠️ Không nhận được ảnh: {exc}", None, m["message_id"])
+            return
+        buf = self._photos
+        buf["paths"].append(path)
+        cap = (m.get("caption") or "").strip()
+        if cap:
+            buf["caption"] = cap
+        reply = m.get("reply_to_message")
+        if reply:
+            buf["reply_to"] = reply.get("message_id")
+        if self._photo_task:
+            self._photo_task.cancel()
+        self._photo_task = asyncio.create_task(self._flush_photos())
+
+    async def _flush_photos(self) -> None:
+        """The owner's picture(s) go onto a pending draft: the one chosen in 🖼 Đổi ảnh, the one replied to, or the
+        only one waiting. With several waiting and no hint, ask which."""
+        try:
+            await asyncio.sleep(PHOTO_DEBOUNCE)
+        except asyncio.CancelledError:
+            return
+        buf, self._photos = self._photos, {"paths": [], "caption": "", "reply_to": None}
+        paths = buf["paths"]
+        if not paths:
+            return
+        n = len(paths)
+        e = self._edit if (self._edit and self._edit["expires"] > time.time()
+                           and self._edit["mode"] in ("img_replace", "img_add")) else None
+        pend = approval.pending()
+        draft = None
+        if e:
+            draft = approval.get(e["id"])
+            self._edit = None
+        elif buf["reply_to"]:
+            draft = next((x for x in pend if x.get("msg_id") == buf["reply_to"]), None)
+        if draft is None and not e:
+            if not pend:
+                await asyncio.to_thread(self.send, "Chưa có bản nháp nào đang chờ để gắn ảnh. Tạo bài bằng 📝 Đăng bài trước.")
+                return
+            if len(pend) == 1:
+                draft = pend[0]
+            else:
+                self._photo_wait = {"paths": paths, "expires": time.time() + PHOTO_WAIT}
+                rows = [[{"text": f"#{d['id']} · {d['kind']} · {d['title'][:30]}", "callback_data": f"pa:{d['id']}"}] for d in pend[:8]]
+                await asyncio.to_thread(self.send, f"🖼 Nhận {n} ảnh. Gắn vào bản nháp nào?", rows)
+                return
+        if not draft or draft["status"] != "pending":
+            await asyncio.to_thread(self.send, "Bản nháp này không còn chờ duyệt.")
+            return
+        replace = (e is None) or e["mode"] == "img_replace"
+        await self._change(draft["id"], images_fn=(lambda old: list(paths)) if replace else (lambda old: old + paths),
+                           reshow_images=True)
+        await asyncio.to_thread(self.send, f"🖼 Đã {'thay' if replace else 'thêm'} {n} ảnh cho bản nháp #{draft['id']}."
+                                + (" (Chú thích của ảnh được bỏ qua — muốn sửa chữ thì dùng ✏️ Sửa.)" if buf["caption"] else ""))
 
     # ------------------------------------------------------------------ approval
     async def _approve(self, cq: dict, draft_id: str, mid: Optional[int]) -> None:

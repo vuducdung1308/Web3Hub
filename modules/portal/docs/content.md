@@ -282,6 +282,8 @@ failure only redoes the account that failed.
 | `/post news`, `/post signals` | the news / signals pipelines now |
 | `/follow`, `/follow_stop` | queue / stop one SMF follow run (15 people). The Chrome extension (>= 1.5.0) looks for a queued run every 30 s, so Chrome must be open and logged in to X; the bot reports the result. |
 | `/pause`, `/resume` | the master Auto-posting switch |
+| `/edit` (or ✏️ under a draft) | edit a draft's text: type the new text, or ask the AI to revise it ("shorter", "add a risk warning"); ↩ Hoàn tác undoes the last change |
+| `/image` (or 🖼 Đổi ảnh under a draft) | change a draft's picture: 🔄 redraw from the same idea, 🎨 redraw on your request ("add a whale", "change the title to …" — the AI revises the image brief first), 📤 send your own picture (replaces), ➕ add one, 🗑 remove. Just sending a picture also attaches it to the pending draft (or asks which draft when several wait; reply to a draft to target it). ↩ Hoàn tác restores the previous picture and brief too. |
 | `/status`, `/drafts`, `/help` | state of the pipelines / re-send waiting drafts / the list |
 
 Security: updates from any chat other than `TELEGRAM_CHAT_ID` are ignored. A commanded run still goes through the
