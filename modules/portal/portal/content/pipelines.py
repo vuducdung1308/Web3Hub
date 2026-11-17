@@ -18,6 +18,7 @@ import threading
 from pathlib import Path
 from uuid import uuid4
 
+from . import approval
 from .ai_rewriter import rewrite_news_item
 from .binance_square_client import BinanceSquareClient, BinanceSquareError
 from .chart_generator import generate_signal_chart
@@ -133,7 +134,7 @@ def _make_cover_image(cfg: ContentSettings, prompt: str) -> Path | None:
 
 def _publish(
     cfg: ContentSettings, post_text: str, *, image_paths: list[str] | None, coin_symbol: str | None,
-    square_api_key: str | None = None, use_extension: bool = True,
+    square_api_key: str | None = None, use_extension: bool = True, meta: dict | None = None,
 ) -> tuple[bool, str]:
     """Prefer the Chrome-extension path (real price/sparkline card) when enabled;
     fall back to the OpenAPI (no card) on any failure/timeout. Returns (posted, note).
@@ -141,7 +142,21 @@ def _publish(
     `square_api_key` defaults to the primary account; pass BINANCE_SQUARE_OPENAPI_KEY_2
     for a second account. `use_extension=False` skips the extension entirely — it's
     tied to whichever account is logged into the local Chrome (the primary one), so a
-    second account always posts through the API."""
+    second account always posts through the API.
+
+    `meta` ({kind, pipeline, title, source_url}) is what lets the approval gate save a draft
+    instead of publishing: when approval is required the post is queued and the note starts
+    with approval.QUEUED (callers must treat that as "not posted, not failed")."""
+    if meta is not None and approval.required(cfg):
+        acc2 = bool(square_api_key) and square_api_key == cfg.binance_square_api_key_2 != cfg.binance_square_api_key
+        item = {"account": 2 if acc2 else 1, "mode": "publish", "label": "acc2" if acc2 else "acc1",
+                "images": [str(p) for p in (image_paths or [])], "coin_symbol": coin_symbol,
+                "use_extension": use_extension}
+        d = approval.queue(kind=meta["kind"], pipeline=meta["pipeline"], title=meta["title"], text=post_text,
+                           items=[item], source_url=meta.get("source_url", ""))
+        if d is None:
+            return False, "not posted: approval is required but Telegram is not available"
+        return False, f"{approval.QUEUED} (draft {d['id']})"
     if use_extension and cfg.square_extension_enabled:
         try:
             post_with_coin_card_via_extension(post_text, coin_symbol=coin_symbol)
@@ -168,6 +183,8 @@ def run_news(cfg: ContentSettings, telegram=None) -> str:
     if not api_key:
         return f"skipped: no API key for news_text_provider={cfg.news_text_provider}"
 
+    if approval.required(cfg) and approval.too_many_pending("news"):
+        return "skipped: the previous news draft is still waiting for approval"
     posted_urls = load_posted_urls()
     items = [i for i in fetch_hot_news(cryptopanic_api_key=cfg.cryptopanic_api_key, limit=20) if i.url not in posted_urls]
     if not items:
@@ -190,8 +207,13 @@ def run_news(cfg: ContentSettings, telegram=None) -> str:
         first_coin = (extract_cashtags(post_text, limit=1) or [None])[0]
         first_coin = first_coin.lstrip("$") if first_coin else None
         posted, note = _publish(
-            cfg, post_text, image_paths=[str(cover)] if cover else None, coin_symbol=first_coin
+            cfg, post_text, image_paths=[str(cover)] if cover else None, coin_symbol=first_coin,
+            meta={"kind": "news", "pipeline": "news", "title": rewritten.title, "source_url": item.url},
         )
+        if approval.is_queued(note):
+            mark_posted(item.url)               # drafted: never write the same article twice
+            results.append(f"{rewritten.title} -> {note}")
+            continue
         if posted:
             mark_posted(item.url)
             record_published_post(
@@ -222,6 +244,7 @@ def _try_trending_topic(cfg: ContentSettings, telegram, **kwargs) -> Optional[st
 def _try_trending_topic_locked(
     cfg: ContentSettings, telegram, *, square_api_key: str, use_extension: bool, account_label: str,
     attach_image: bool = True, include_stocks: bool = False, fallback_cashtags: list[str] | None = None,
+    only_topic: dict | None = None, pipeline: str = "",
 ) -> Optional[str]:
     """Try to write+post about ONE fresh (not posted-today), crypto-relevant trending
     hashtag for this account slot. Returns a result note if it produced a post attempt
@@ -244,6 +267,8 @@ def _try_trending_topic_locked(
     dedupe = _load_dedupe(TOPIC_DEDUPE_FILE)
     topics = fetch_trending_topics(limit=cfg.trending_topics_scan_limit)
     candidates = [t for t in topics if not _recently_posted(t["hashtag"], dedupe, cfg.trending_topics_dedupe_hours)]
+    if only_topic is not None:          # owner asked for this exact hashtag: skip the dedupe window
+        candidates = [only_topic]
 
     for topic in candidates:
         post = generate_trending_topic_post(
@@ -251,6 +276,8 @@ def _try_trending_topic_locked(
             api_key=api_key, model=cfg.trending_topics_text_model, language=cfg.content_language,
             include_stocks=include_stocks, fallback_cashtags=fallback_cashtags,
         )
+        if not post.relevant and only_topic is not None:
+            return f"{topic['hashtag']} was judged not crypto-related, so no post was written"
         if not post.relevant:
             # Don't re-evaluate this one again today; try the next candidate now.
             dedupe[topic["hashtag"]] = datetime.now(timezone.utc).isoformat()
@@ -266,7 +293,13 @@ def _try_trending_topic_locked(
         posted, note = _publish(
             cfg, post.body, image_paths=[str(cover)] if cover else None, coin_symbol=first_coin,
             square_api_key=square_api_key, use_extension=use_extension,
+            meta={"kind": "trending", "pipeline": pipeline or ("hot_movers_acc2" if account_label else "hot_movers"),
+                  "title": post.title, "source_url": f"trending-topic-{topic['hashtag']}{account_label}"},
         )
+        if approval.is_queued(note):
+            dedupe[topic["hashtag"]] = datetime.now(timezone.utc).isoformat()   # drafted: do not pick it again
+            _save_dedupe(dedupe, TOPIC_DEDUPE_FILE)
+            return f"trending {topic['hashtag']} -> {note}"
         if posted:
             dedupe[topic["hashtag"]] = datetime.now(timezone.utc).isoformat()
             record_published_post(
@@ -289,9 +322,12 @@ def run_hot_movers(cfg: ContentSettings, telegram=None) -> str:
     does this slot fall back to the classic Top gainers/losers post below."""
     if not cfg.binance_square_api_key and not cfg.dry_run:
         return "skipped: BINANCE_SQUARE_OPENAPI_KEY not set"
+    if approval.required(cfg) and approval.too_many_pending("hot_movers"):
+        return "skipped: the previous hot_movers draft is still waiting for approval"
 
     trending_note = _try_trending_topic(
-        cfg, telegram, square_api_key=cfg.binance_square_api_key, use_extension=True, account_label=""
+        cfg, telegram, square_api_key=cfg.binance_square_api_key, use_extension=True, account_label="",
+        pipeline="hot_movers",
     )
     if trending_note is not None:
         return trending_note
@@ -315,7 +351,12 @@ def run_hot_movers(cfg: ContentSettings, telegram=None) -> str:
 
     cover = _make_cover_image(cfg, post.image_prompt)
     first_coin = movers["gainers"][0].base
-    posted, note = _publish(cfg, post_text, image_paths=[str(cover)] if cover else None, coin_symbol=first_coin)
+    posted, note = _publish(
+        cfg, post_text, image_paths=[str(cover)] if cover else None, coin_symbol=first_coin,
+        meta={"kind": "hot_movers", "pipeline": "hot_movers", "title": post.title, "source_url": "binance-24hr-ticker"},
+    )
+    if approval.is_queued(note):
+        return f"{post.title} -> {note}"
     if posted:
         record_published_post(
             post_id=None, share_link=None, title=post.title,
@@ -337,10 +378,12 @@ def run_hot_movers_acc2(cfg: ContentSettings, telegram=None) -> str:
     per-hashtag dedupe so the two accounts never cover the same trending topic twice."""
     if not cfg.binance_square_api_key_2 and not cfg.dry_run:
         return "skipped: BINANCE_SQUARE_OPENAPI_KEY_2 not set"
+    if approval.required(cfg) and approval.too_many_pending("hot_movers_acc2"):
+        return "skipped: the previous hot_movers (acc2) draft is still waiting for approval"
 
     trending_note = _try_trending_topic(
         cfg, telegram, square_api_key=cfg.binance_square_api_key_2, use_extension=False, account_label=" (acc2)",
-        attach_image=False, include_stocks=True, fallback_cashtags=["$BTC", "$ETH"],
+        attach_image=False, include_stocks=True, fallback_cashtags=["$BTC", "$ETH"], pipeline="hot_movers_acc2",
     )
     if trending_note is not None:
         return trending_note
@@ -366,7 +409,11 @@ def run_hot_movers_acc2(cfg: ContentSettings, telegram=None) -> str:
     posted, note = _publish(
         cfg, post_text, image_paths=[str(cover)] if cover else None, coin_symbol=None,
         square_api_key=cfg.binance_square_api_key_2, use_extension=False,
+        meta={"kind": "hot_movers", "pipeline": "hot_movers_acc2", "title": post.title,
+              "source_url": "binance-24hr-ticker-acc2"},
     )
+    if approval.is_queued(note):
+        return f"acc2: {post.title} -> {note}"
     if posted:
         record_published_post(
             post_id=None, share_link=None, title=post.title,
@@ -485,8 +532,22 @@ def _finalize_and_post(
         if pnl_card_path:
             acc1_images.append(pnl_card_path)
 
+    acc2_on = bool(cfg.binance_square_api_key_2 and cfg.signals_auto_acc2_enabled)
+    if approval.required(cfg):
+        items = [{"account": 1, "mode": "square", "label": "acc1", "images": [str(p) for p in acc1_images]}]
+        if acc2_on:
+            items.append({"account": 2, "mode": "square", "label": "acc2", "images": [str(chart_path)] if chart_path else []})
+        d = approval.queue(kind="signal", pipeline="signals_auto", title=post.title, text=post_text, items=items,
+                           source_url=f"signals-auto-{kind}")
+        if d is None:
+            return f"{kind} {chosen} -> not posted: approval is required but Telegram is not available"
+        dedupe = _load_dedupe()
+        dedupe[chosen] = datetime.now(timezone.utc).isoformat()   # drafted: do not draft this coin again soon
+        _save_dedupe(dedupe)
+        return f"{kind} {chosen} -> {approval.QUEUED} (draft {d['id']})"
+
     results = [_post_to_square(cfg.binance_square_api_key, "acc1", post_text, acc1_images, post, kind)]
-    if cfg.binance_square_api_key_2 and cfg.signals_auto_acc2_enabled:
+    if acc2_on:
         acc2_images = [chart_path] if chart_path else []
         results.append(_post_to_square(cfg.binance_square_api_key_2, "acc2", post_text, acc2_images, post, kind))
     summary = "; ".join(note for _, _, note in results)
@@ -520,6 +581,8 @@ def post_signal_now(cfg: ContentSettings, signal, candles, telegram=None) -> str
     dedupe = _load_dedupe()
     if _recently_posted(signal.symbol, dedupe, cfg.signals_auto_dedupe_hours):
         return f"skipped: {signal.symbol} posted within the last {cfg.signals_auto_dedupe_hours}h"
+    if approval.required(cfg) and approval.too_many_pending("signals_auto"):
+        return "skipped: signal drafts are still waiting for approval"
 
     post = generate_signal_post(
         signal, provider=cfg.signal_text_provider, api_key=api_key,
@@ -539,6 +602,8 @@ def run_signals_auto(cfg: ContentSettings, telegram=None) -> str:
     if not api_key:
         return f"skipped: no API key for signal_text_provider={cfg.signal_text_provider}"
 
+    if approval.required(cfg) and approval.too_many_pending("signals_auto"):
+        return "skipped: signal drafts are still waiting for approval"
     tf = cfg.signal_timeframe
     dedupe = _load_dedupe()
     lang, provider, model = cfg.content_language, cfg.signal_text_provider, cfg.signal_text_model
@@ -582,3 +647,64 @@ def run_signals_auto(cfg: ContentSettings, telegram=None) -> str:
     # post a real LONG/SHORT entry, never the old "market read" no-trade filler). The
     # scan itself still runs on schedule so a real entry is still caught promptly.
     return "no entry signal this pass — nothing to post (market-read fallback disabled)"
+
+
+# ------------------------------------------------------------ owner-requested topic
+def run_topic(cfg: ContentSettings, telegram=None, *, hashtag: str, account: int = 1) -> str:
+    """Write (and, per the approval setting, draft or publish) a post about ONE hashtag the
+    owner named — used by the Telegram `/post #Tag` command. Skips the dedupe window but
+    still lets the writer refuse a hashtag that is not about crypto."""
+    tag = "#" + hashtag.lstrip("#")
+    key = cfg.binance_square_api_key_2 if account == 2 else cfg.binance_square_api_key
+    if not key and not cfg.dry_run:
+        return f"skipped: no Square API key for account {account}"
+    stats = {}
+    try:
+        stats = next((t for t in fetch_trending_topics(limit=50) if t["hashtag"].lower() == tag.lower()), {})
+    except Exception:
+        log.warning("trending lookup for %s failed", tag, exc_info=True)
+    topic = {**stats, "hashtag": stats.get("hashtag", tag)}
+    kw = dict(square_api_key=key, use_extension=account == 1, account_label="" if account == 1 else " (acc2)",
+              only_topic=topic, pipeline="manual")
+    if account == 2:
+        kw.update(attach_image=False, include_stocks=True, fallback_cashtags=["$BTC", "$ETH"])
+    note = _try_trending_topic(cfg, telegram, **kw)
+    return note or f"{tag}: nothing written"
+
+
+# ----------------------------------------------------- publishing an approved draft
+def execute_draft(cfg: ContentSettings, draft: dict) -> tuple[bool, str]:
+    """Publish a draft the owner approved. Returns (all_ok, one-line summary with links).
+    Never raises. Uses a copy of the settings with the gate off so it cannot queue itself again."""
+    import dataclasses
+    from types import SimpleNamespace
+
+    cfg2 = dataclasses.replace(cfg, approval_required=False)
+    text, notes, all_ok = draft["text"], [], True
+    for it in draft["items"]:
+        key = cfg.binance_square_api_key_2 if it["account"] == 2 else cfg.binance_square_api_key
+        label = it.get("label", f"acc{it['account']}")
+        if it.get("done"):
+            notes.append(f"{label}: already posted")
+            continue
+        if not key:
+            notes.append(f"{label}: no Square API key"); all_ok = False
+            continue
+        images = [p for p in it.get("images", []) if Path(p).exists()]
+        try:
+            if it["mode"] == "square":
+                ok, _, note = _post_to_square(key, label, text, images, SimpleNamespace(title=draft["title"]), draft["kind"])
+            else:
+                ok, note = _publish(cfg2, text, image_paths=images or None, coin_symbol=it.get("coin_symbol"),
+                                    square_api_key=key, use_extension=it.get("use_extension", False))
+                if ok:
+                    record_published_post(post_id=None, share_link=None, title=draft["title"],
+                                          source_url=draft.get("source_url", ""), had_cover_image=bool(images))
+                note = f"{label}: {note}"
+        except Exception as exc:
+            log.exception("publishing draft %s failed", draft.get("id"))
+            ok, note = False, f"{label}: error {exc}"
+        all_ok = all_ok and ok
+        it["done"] = bool(ok)               # the caller saves the draft: a retry only redoes what failed
+        notes.append(note)
+    return all_ok, "; ".join(notes)

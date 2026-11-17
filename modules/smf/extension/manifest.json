@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Web3Hub SMF Collector",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "minimum_chrome_version": "114",
   "description": "Reads the Kaito Top Smart Followers widget on x.com for scans started from your local Web3Hub (http://127.0.0.1:8777/smf), and follows low-ratio SMFs from there on request.",
-  "permissions": ["tabs"],
+  "permissions": ["tabs", "alarms"],
   "host_permissions": ["https://x.com/*", "http://127.0.0.1:8777/*"],
   "background": { "service_worker": "background.js" },
   "content_scripts": [

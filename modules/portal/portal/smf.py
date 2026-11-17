@@ -315,9 +315,9 @@ def follow_overview() -> Dict[str, Any]:
             "next": cands[:FOLLOW_BATCH], "stats": stats, "recent": recent, "job": job}
 
 
-@router.post("/follow/jobs")
-def start_follow(request: Request, x_hub_action: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    _guard(request, x_hub_action, "smf-follow")
+def start_follow_run() -> Dict[str, Any]:
+    """Queue one follow run (<= FOLLOW_BATCH follows). Shared by the web UI and the Telegram bot;
+    raises HTTPException(409) when it cannot start. The Chrome extension picks the run up."""
     global _follow
     with _lock:
         if _job and _job["status"] in ("running", "stopping") and time.time() - _job["updated"] < 180:
@@ -330,8 +330,29 @@ def start_follow(request: Request, x_hub_action: Optional[str] = Header(default=
         queue = cands[:FOLLOW_BATCH + FOLLOW_SPARE]
         _follow = {"id": uuid.uuid4().hex[:12], "status": "running", "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                    "updated": time.time(), "batch": FOLLOW_BATCH, "max_ratio": FOLLOW_MAX_RATIO,
-                   "queue": queue, "results": [], "acted": 0, "current": None, "note": ""}
+                   "queue": queue, "results": [], "acted": 0, "current": None, "note": "", "seen": False}
         return {"id": _follow["id"], "queued": len(queue)}
+
+
+def stop_follow_run() -> Optional[str]:
+    """Ask the running follow run to stop; returns its status (None when there is no run)."""
+    with _lock:
+        if not _follow:
+            return None
+        if _follow["status"] == "running":
+            _follow["status"] = "stopping"
+        return _follow["status"]
+
+
+def follow_snapshot() -> Optional[Dict[str, Any]]:
+    with _lock:
+        return _follow_view(_follow)
+
+
+@router.post("/follow/jobs")
+def start_follow(request: Request, x_hub_action: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    _guard(request, x_hub_action, "smf-follow")
+    return start_follow_run()
 
 
 @router.get("/follow/current")
@@ -358,6 +379,7 @@ def follow_event(job_id: str, ev: FollowEventIn, request: Request,
         if not job or job["id"] != job_id:
             raise HTTPException(404, "unknown follow run")
         job["updated"] = time.time()
+        job["seen"] = True      # the extension is alive and working on it
         queued = {q["handle"].lower() for q in job["queue"]}
         if ev.type == "current" and ev.handle.lower() in queued:
             job["current"] = ev.handle
@@ -395,9 +417,7 @@ def stop_follow(job_id: str, request: Request, x_hub_action: Optional[str] = Hea
     with _lock:
         if not _follow or _follow["id"] != job_id:
             raise HTTPException(404, "unknown follow run")
-        if _follow["status"] == "running":
-            _follow["status"] = "stopping"
-        return {"status": _follow["status"]}
+    return {"status": stop_follow_run()}
 
 
 @router.get("/all")

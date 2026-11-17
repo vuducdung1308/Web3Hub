@@ -42,6 +42,8 @@ GROUPS: List[Dict[str, Any]] = [
             _f("enabled", "Auto-posting master switch", "bool", "Off = no pipeline posts anything."),
             _f("dry_run", "Dry run (write, never post)", "bool",
                "On = every pipeline only logs what it would post. Turn OFF to post for real.", danger=True),
+            _f("approval_required", "Ask me in Telegram before anything is posted", "bool",
+               "Each post (scheduled or commanded) is sent to your Telegram with Post / Reject buttons and is only published after you approve. Needs the Telegram bot; if it is unavailable nothing is posted.", primary=False),
             _f("content_language", "Post language", "select", choices=["en", "vi"]),
             _f("generate_images", "Generate cover images", "bool"),
             _f("image_provider", "Image provider", "select", choices=["gemini", "openai", "pollinations"],

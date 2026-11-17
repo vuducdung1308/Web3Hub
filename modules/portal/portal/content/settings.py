@@ -40,6 +40,7 @@ class ContentSettings:
     binance_square_api_key_2: str
     cryptopanic_api_key: str
     content_language: str
+    approval_required: bool  # every post waits for the owner's OK in Telegram before it goes to Square
 
     # Images
     generate_images: bool
@@ -127,6 +128,7 @@ def load_content_settings() -> ContentSettings:
         binance_square_api_key_2=os.environ.get("BINANCE_SQUARE_OPENAPI_KEY_2", ""),
         cryptopanic_api_key=os.environ.get("CRYPTOPANIC_API_KEY", ""),
         content_language=os.environ.get("CONTENT_LANGUAGE", "en"),
+        approval_required=_bool(os.environ.get("CONTENT_APPROVAL_REQUIRED"), default=True),
         generate_images=_bool(os.environ.get("GENERATE_IMAGES"), default=True),
         image_provider=os.environ.get("IMAGE_PROVIDER", "pollinations").strip().lower(),
         openai_image_model=os.environ.get("OPENAI_IMAGE_MODEL", "gpt-image-1"),

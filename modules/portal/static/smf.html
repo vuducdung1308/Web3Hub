@@ -182,7 +182,7 @@
       const r = await ext('smf-ping');
       const pill = $('extPill'), ok = !!(r && r.ok);
       pill.className = 'pill ' + (ok ? 'ok' : 'warn');
-      const old = ok && r.version !== '1.4.0';
+      const old = ok && r.version !== '1.5.0';
       pill.className = 'pill ' + (ok && !old ? 'ok' : 'warn');
       $('extText').textContent = !ok ? 'extension not detected' : old ? 'extension v' + r.version + ' is outdated — reload it in chrome://extensions' : 'extension connected · v' + r.version;
       $('installBanner').hidden = ok;
@@ -408,7 +408,7 @@
       try { await api('/api/hub/smf/follow/jobs', { method: 'POST', headers: { 'X-Hub-Action': 'smf-follow' } }); }
       catch (e) { $('fNote').hidden = false; $('fNote').textContent = 'Could not start: ' + e.message; return; }
       const r = await ext('smf-follow-run', 4000);
-      if (!r || !r.ok) { $('fNote').hidden = false; $('fNote').textContent = 'The extension did not respond — reload the extension (v1.4.0) and this page.'; }
+      if (!r || !r.ok) { $('fNote').hidden = false; $('fNote').textContent = 'The extension did not respond — reload the extension (v1.5.0) and this page.'; }
       pollFollow();
     };
     $('fStop').onclick = async () => {

@@ -213,6 +213,8 @@ the gainers/losers post every time).
 | `SQUARE_EXTENSION_ENABLED` | `false` | Prefer the Chrome-extension posting path (news/hot_movers only) for a real coin card. |
 | `GENERATE_IMAGES` / `IMAGE_PROVIDER` | `true` / `pollinations` | `pollinations` is free; `openai`/`gemini` need their own key + cost money per image (see `data/content/image_costs.json`). |
 | `WATERMARK_TEXT` | *(none)* | Stamped on generated cover images. |
+| `CONTENT_APPROVAL_REQUIRED` | `true` | Every post a pipeline writes (scheduled or commanded) is sent to your Telegram as a draft with Post / Reject buttons and only reaches Square after you approve. If Telegram is unavailable nothing is posted. Drafts expire (signals after 1 h, the rest after 12 h) and a pipeline does not write a new draft while its previous one is still waiting. Dry run bypasses it (nothing is published anyway). Switchable at /content. |
+| `TELEGRAM_CONTROL_ENABLED` | `true` | The portal long-polls the bot in `TELEGRAM_BOT_TOKEN` and obeys only the chat in `TELEGRAM_CHAT_ID`. Needs the bot to be the only reader of its updates (no webhook, no other process calling getUpdates). |
 | `CONTENT_IMAGE_STYLE` | `cartoon` | `cartoon`: hand-drawn infographic per post — a headline banner, characters acting out the topic and a few short callouts (for hot movers, the real tickers and % from the data). The writers return a structured brief (`HEADLINE` / `SCENE` / `LABELS`) and `portal/content/image_style.py` turns it into the final prompt. Needs a model that can spell: `gemini-3.1-flash-image` (~$0.07/image) or `gemini-3-pro-image` (~$0.13, best lettering); `gpt-image-1` also works. Pollinations cannot spell, so it only gets the scene without lettering. `plain` = the old single-scene picture. |
 | `CONTENT_IMAGE_MASCOT` | *(none)* | Optional recurring character added to every cartoon, e.g. `a small green frog in a Bitcoin shirt`. |
 | `NEWS_INTERVAL_HOURS`, `NEWS_POSTS_PER_RUN`, `NEWS_TEXT_PROVIDER`, `NEWS_TEXT_MODEL` | `2`, `1`, `gemini`, `gemini-2.5-flash-lite` | News pipeline. |
@@ -259,3 +261,28 @@ so no restart is needed. A pipeline that is turned on and is overdue runs on the
 tick. API keys stay in `.env` and are never shown. "reset" next to a field removes the
 override. Writes are limited to localhost and need the `X-Hub-Action: content-config`
 header.
+
+
+## Telegram: approvals and remote commands
+
+`portal/telegram_control.py` (started with the portal) turns the Telegram bot into an inbox and a remote.
+
+**Drafts.** With `CONTENT_APPROVAL_REQUIRED` on, a finished post (text + image/chart) arrives in Telegram as a draft:
+✅ Đăng publishes it to the account(s) it was written for, ❌ Bỏ discards it. Reply to the draft message with new
+text to edit it first. Drafts live in `data/content/drafts/`; a double tap publishes once, and a retry after a partial
+failure only redoes the account that failed.
+
+**Commands** (each one asks for a ✅ Xác nhận button first; `/status`, `/drafts`, `/help` are read-only):
+
+| Command | Does |
+|---|---|
+| `/post` | the hot-movers pipeline for acc1: a post on a trending Square hashtag, or top gainers/losers if none fits |
+| `/post acc2` | same for account 2 |
+| `/post #Hashtag [acc2]` | a post about exactly that hashtag (the writer may still refuse a non-crypto one) |
+| `/post news`, `/post signals` | the news / signals pipelines now |
+| `/follow`, `/follow_stop` | queue / stop one SMF follow run (15 people). The Chrome extension (>= 1.5.0) looks for a queued run every 30 s, so Chrome must be open and logged in to X; the bot reports the result. |
+| `/pause`, `/resume` | the master Auto-posting switch |
+| `/status`, `/drafts`, `/help` | state of the pipelines / re-send waiting drafts / the list |
+
+Security: updates from any chat other than `TELEGRAM_CHAT_ID` are ignored. A commanded run still goes through the
+approval gate, so `/post` -> Xác nhận -> draft -> Đăng is two taps on purpose.

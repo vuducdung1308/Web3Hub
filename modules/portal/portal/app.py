@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from typing import Dict, List, Optional
 
@@ -25,6 +26,7 @@ from .poller import Hub, Poller
 from .content_admin import build_router as build_content_router
 from .settings import default_watchlist, load_portal_settings
 from .store import DEFAULT_ALERT_CONFIG, Store
+from .telegram_control import TelegramControl
 from .trading import TradingService, load_trading_config
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -69,6 +71,9 @@ async def lifespan(_app: FastAPI):
 
     hub.seed_spark(store)
     poller.start()
+    control = TelegramControl(settings.telegram_bot_token, settings.telegram_chat_id, poller)
+    if os.environ.get("TELEGRAM_CONTROL_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off"):
+        control.start()          # approval inbox + remote commands (only ever listens to TELEGRAM_CHAT_ID)
     log.info(
         "Portal up on http://%s:%d  | tf=%s watch=%s",
         settings.host, settings.port, settings.timeframe,
@@ -112,6 +117,7 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        await control.stop()
         await poller.stop()
 
 
