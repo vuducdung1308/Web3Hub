@@ -36,6 +36,7 @@ CONFIRM_TTL = 300
 
 COMMANDS = [
     ("post", "Viết bài (nháp để duyệt): /post [#hashtag] [acc2] | news | signals"),
+    ("edit", "Sửa bài nháp: tự gõ lại hoặc nhờ AI sửa"),
     ("follow", "Chạy follow SMF (ratio < 2, 15 người)"),
     ("follow_stop", "Dừng lượt follow đang chạy"),
     ("status", "Trạng thái các pipeline, nháp, follow"),
@@ -50,14 +51,23 @@ COMMANDS = [
 # so each label maps to a command (or to the hashtag prompt).
 MENU = [
     ["📝 Đăng bài", "🏷 Bài theo hashtag"],
+    ["✏️ Sửa bài", "📋 Bản nháp"],
     ["👥 Follow SMF", "⏹ Dừng follow"],
-    ["📊 Trạng thái", "📋 Bản nháp"],
-    ["⏸ Tạm dừng", "▶️ Bật lại"],
+    ["📊 Trạng thái", "⏸ Tạm dừng", "▶️ Bật lại"],
 ]
 MENU_COMMANDS = {
-    "📝 Đăng bài": "/post", "👥 Follow SMF": "/follow", "⏹ Dừng follow": "/follow_stop",
+    "📝 Đăng bài": "/post", "✏️ Sửa bài": "/edit", "👥 Follow SMF": "/follow", "⏹ Dừng follow": "/follow_stop",
     "📊 Trạng thái": "/status", "📋 Bản nháp": "/drafts", "⏸ Tạm dừng": "/pause", "▶️ Bật lại": "/resume",
 }
+EDIT_WAIT = 600
+
+EDIT_SYSTEM_PROMPT = (
+    "You edit a Binance Square post for its owner. Apply the owner's instruction to the post and reply with ONLY a "
+    'JSON object {"text": "<the complete revised post>"}. The instruction may be written in any language: that does NOT change the post\'s language. '
+    "Write the revised post in the SAME language as the original post, and only switch language when the instruction "
+    "explicitly asks for a translation. Keep every #hashtag and $CASHTAG unless the instruction removes them, and keep a short "
+    "not-financial-advice line. No markdown (no **, no *, no # headings, no backticks). Never invent numbers, prices or "
+    "facts that are not in the original post or the instruction.")
 HASHTAG_BUTTON = "🏷 Bài theo hashtag"
 HASHTAG_WAIT = 120
 
@@ -68,13 +78,14 @@ HELP = """Lệnh (mọi lệnh làm thay đổi gì đều hỏi xác nhận tr�
 /post #Hashtag [acc2] — viết bài về đúng hashtag bạn chọn
 /post news — bài tin tức
 /post signals — quét tín hiệu giao dịch
+/edit — sửa bản nháp: tự gõ lại hoặc nhờ AI sửa theo yêu cầu ("ngắn hơn", "thêm cảnh báo rủi ro"...)
 /follow — chạy 1 lượt follow SMF (ratio < 2, tối đa 15 người)
 /follow_stop — dừng lượt follow
 /pause, /resume — tắt/bật Auto-posting
 /status — trạng thái
 /drafts — gửi lại các bản nháp chờ duyệt
 
-Bài viết nào cũng gửi về đây dưới dạng bản nháp (kèm ảnh): bấm ✅ Đăng để đăng lên Square, ❌ Bỏ để huỷ. Trả lời (reply) tin nháp bằng nội dung mới để sửa bài trước khi đăng."""
+Bài viết nào cũng gửi về đây dưới dạng bản nháp (kèm ảnh): bấm ✅ Đăng để đăng lên Square, ❌ Bỏ để huỷ. Muốn sửa: bấm ✏️ Sửa dưới bản nháp (hoặc nút ✏️ Sửa bài), hoặc trả lời (reply) tin nháp bằng nội dung mới."""
 
 
 class TelegramError(RuntimeError):
@@ -96,6 +107,7 @@ class TelegramControl:
         self._task: Optional[asyncio.Task] = None
         self._warned_chats: set = set()
         self._await_tag = 0.0          # until when the next plain message is taken as a hashtag
+        self._edit: Optional[Dict[str, Any]] = None   # {"id", "mode": "manual"|"ai", "expires"}: the next plain message edits that draft
 
     @property
     def enabled(self) -> bool:
@@ -163,15 +175,18 @@ class TelegramControl:
     # ------------------------------------------------------------------ drafts
     @staticmethod
     def _draft_markup(d: dict) -> list:
+        row2 = [{"text": "✏️ Sửa", "callback_data": f"ed:{d['id']}"}]
+        if d.get("prev_text"):
+            row2.append({"text": "↩ Hoàn tác", "callback_data": f"un:{d['id']}"})
         return [[{"text": "✅ Đăng", "callback_data": f"ap:{d['id']}"},
-                 {"text": "❌ Bỏ", "callback_data": f"rj:{d['id']}"}]]
+                 {"text": "❌ Bỏ", "callback_data": f"rj:{d['id']}"}], row2]
 
     @staticmethod
     def _draft_text(d: dict) -> str:
         where = "+".join(it.get("label", "?") for it in d["items"])
         hours = max(1, round((d["expires"] - time.time()) / 3600))
         return (f"📝 Bản nháp #{d['id']} · {d['kind']} · {where} · hết hạn sau ~{hours}h\n\n{d['text']}\n\n"
-                f"↩️ Trả lời tin này để sửa nội dung · bấm ✅ để đăng lên Square.")
+                f"✏️ Sửa: bấm nút Sửa hoặc trả lời tin này · ✅ để đăng lên Square.")
 
     def notify_draft(self, d: dict) -> bool:
         """Show a draft to the owner (called from a pipeline thread). False = not delivered."""
@@ -326,6 +341,10 @@ class TelegramControl:
             return
         text = MENU_COMMANDS.get(text, text)
         if not text.startswith("/"):
+            if self._edit and self._edit["expires"] > time.time():
+                e, self._edit = self._edit, None
+                await self._apply_edit(e, text, m["message_id"])
+                return
             if self._await_tag > time.time():       # the answer to the hashtag prompt
                 self._await_tag = 0.0
                 tokens = text.split()
@@ -333,12 +352,14 @@ class TelegramControl:
                 await self._cmd_post([tag] + [t for t in tokens[1:] if t.lower() in ("acc2", "2")])
             return
         self._await_tag = 0.0
+        self._edit = None
         parts = text.split()
         cmd = parts[0][1:].split("@")[0].lower()
         args = parts[1:]
+        log.info("telegram command /%s %s", cmd, " ".join(args))
         handler = {"start": self._cmd_menu, "menu": self._cmd_menu, "help": self._cmd_help, "status": self._cmd_status,
                    "drafts": self._cmd_drafts, "post": self._cmd_post, "follow": self._cmd_follow,
-                   "follow_stop": self._cmd_follow_stop, "pause": self._cmd_pause, "resume": self._cmd_resume}.get(cmd)
+                   "follow_stop": self._cmd_follow_stop, "edit": self._cmd_edit, "pause": self._cmd_pause, "resume": self._cmd_resume}.get(cmd)
         if handler is None:
             await asyncio.to_thread(self.send, "Lệnh không có. Gõ /help để xem danh sách.")
             return
@@ -352,10 +373,7 @@ class TelegramControl:
         if not fresh or fresh["status"] != "pending":
             await asyncio.to_thread(self.send, "Bản nháp này không còn chờ duyệt.", None, reply_msg)
             return
-        fresh["text"] = text
-        approval.save(fresh)
-        await asyncio.to_thread(self.edit, fresh["msg_id"], self._draft_text(fresh), self._draft_markup(fresh))
-        await asyncio.to_thread(self.send, f"✏️ Đã cập nhật nội dung bản nháp #{fresh['id']}.", None, reply_msg)
+        await self._replace_text(fresh, text)
 
     # ------------------------------------------------------------------ confirmation
     async def _ask(self, desc: str, action: Callable[[], Awaitable[str]]) -> None:
@@ -386,6 +404,27 @@ class TelegramControl:
             self._spawn(self._run_action(c, mid))
         elif kind == "ap":
             await self._approve(cq, arg, mid)
+        elif kind == "ed":
+            await asyncio.to_thread(self.answer, cq["id"])
+            await self._pick_edit_mode(arg)
+        elif kind in ("em", "ea"):
+            d = approval.get(arg)
+            if not d or d["status"] != "pending":
+                await asyncio.to_thread(self.answer, cq["id"], "Bản nháp không còn chờ duyệt.", True)
+                return
+            await asyncio.to_thread(self.answer, cq["id"])
+            self._edit = {"id": arg, "mode": "manual" if kind == "em" else "ai", "expires": time.time() + EDIT_WAIT}
+            await asyncio.to_thread(self.send, (
+                f"✍️ Gửi NỘI DUNG MỚI của bài #{arg} (thay toàn bộ bài hiện tại)." if kind == "em" else
+                f"🤖 Gửi YÊU CẦU sửa cho bài #{arg}, ví dụ: \"ngắn lại còn 3 câu\", \"thêm cảnh báo rủi ro\", "
+                f"\"giọng thận trọng hơn\", \"dịch sang tiếng Việt\"."))
+        elif kind == "un":
+            d = approval.get(arg)
+            if not d or d["status"] != "pending" or not d.get("prev_text"):
+                await asyncio.to_thread(self.answer, cq["id"], "Không có gì để hoàn tác.", True)
+                return
+            await asyncio.to_thread(self.answer, cq["id"], "Đã hoàn tác")
+            await self._replace_text(d, d["prev_text"])
         elif kind == "rj":
             d = approval.claim(arg, "rejected")
             if not d:
@@ -395,12 +434,83 @@ class TelegramControl:
             await asyncio.to_thread(self.edit, mid, f"❌ Đã bỏ #{d['id']} — không đăng.\n\n{d['text']}")
 
     async def _run_action(self, c: dict, mid: Optional[int]) -> None:
+        log.info("telegram confirmed: %s", c["desc"].splitlines()[0])
         try:
             out = await c["action"]()
+            log.info("telegram result: %s", out.replace("\n", " ")[:300])
         except Exception as exc:
             log.exception("telegram action failed")
             out = f"⚠️ Lỗi: {exc}"
         await asyncio.to_thread(self.send, out, None, mid)
+
+    # ------------------------------------------------------------------ editing a draft
+    async def _cmd_edit(self, args: List[str]) -> None:
+        pend = approval.pending()
+        if not pend:
+            await asyncio.to_thread(self.send, "Không có bản nháp nào đang chờ để sửa. Dùng 📝 Đăng bài để tạo bài mới.")
+        elif len(pend) == 1:
+            await self._pick_edit_mode(pend[0]["id"])
+        else:
+            rows = [[{"text": f"#{d['id']} · {d['kind']} · {d['title'][:30]}", "callback_data": f"ed:{d['id']}"}] for d in pend[:8]]
+            await asyncio.to_thread(self.send, "Chọn bản nháp muốn sửa:", rows)
+
+    async def _pick_edit_mode(self, draft_id: str) -> None:
+        d = approval.get(draft_id)
+        if not d or d["status"] != "pending":
+            await asyncio.to_thread(self.send, "Bản nháp này không còn chờ duyệt.")
+            return
+        await asyncio.to_thread(self.send, f"✏️ Sửa bản nháp #{d['id']} ({d['kind']}): {d['title'][:60]}\nBạn muốn sửa thế nào?",
+                                [[{"text": "✍️ Tự gõ lại", "callback_data": f"em:{d['id']}"},
+                                  {"text": "🤖 Nhờ AI sửa", "callback_data": f"ea:{d['id']}"}]])
+
+    def _ai_rewrite(self, text: str, instruction: str) -> str:
+        from .content.ai_json import generate_json
+        from .content.text_utils import strip_markdown
+        cfg = self.poller.content
+        key = cfg.gemini_api_key if cfg.hot_movers_text_provider == "gemini" else cfg.openai_api_key
+        if not key:
+            raise RuntimeError(f"no API key for {cfg.hot_movers_text_provider}")
+        lang = {"vi": "Vietnamese", "en": "English"}.get(cfg.content_language, "English")
+        payload = generate_json(cfg.hot_movers_text_provider, EDIT_SYSTEM_PROMPT,
+                                (f"The post is written in {lang}. The revised post MUST stay in {lang} (the instruction below may be in a "
+                                 f"different language — that is only how the owner talks to you), unless the instruction "
+                                 f"explicitly asks for a translation.\n\nPOST:\n{text}\n\nINSTRUCTION:\n{instruction}"),
+                                key, cfg.hot_movers_text_model)
+        new = strip_markdown(str(payload.get("text", ""))).strip()
+        if not new:
+            raise RuntimeError("the model returned no text")
+        return new
+
+    async def _apply_edit(self, e: dict, text: str, reply_mid: int) -> None:
+        d = approval.get(e["id"])
+        if not d or d["status"] != "pending":
+            await asyncio.to_thread(self.send, "Bản nháp này không còn chờ duyệt.", None, reply_mid)
+            return
+        if e["mode"] == "ai":
+            await asyncio.to_thread(self.send, "🤖 Đang sửa theo yêu cầu…", None, reply_mid)
+            try:
+                text = await asyncio.to_thread(self._ai_rewrite, d["text"], text)
+            except Exception as exc:
+                log.exception("AI edit failed")
+                await asyncio.to_thread(self.send, f"⚠️ AI không sửa được: {exc}. Bản nháp giữ nguyên.", None, reply_mid)
+                return
+        if len(text) > 3500:
+            await asyncio.to_thread(self.send, "Nội dung quá dài (tối đa ~3500 ký tự), bản nháp giữ nguyên.", None, reply_mid)
+            return
+        await self._replace_text(d, text)
+
+    async def _replace_text(self, d: dict, new_text: str) -> None:
+        """Swap the draft's text and show the new version as a fresh message (the old one is closed)."""
+        fresh = approval.get(d["id"])
+        if not fresh or fresh["status"] != "pending":
+            return
+        old_mid = fresh.get("msg_id")
+        fresh["prev_text"], fresh["text"] = fresh["text"], new_text
+        approval.save(fresh)
+        fresh["msg_id"] = await asyncio.to_thread(self.send, self._draft_text(fresh), self._draft_markup(fresh))
+        approval.save(fresh)
+        if old_mid:
+            await asyncio.to_thread(self.edit, old_mid, f"✏️ Đã sửa #{fresh['id']} — bản mới ở tin bên dưới.")
 
     # ------------------------------------------------------------------ approval
     async def _approve(self, cq: dict, draft_id: str, mid: Optional[int]) -> None:
@@ -423,6 +533,7 @@ class TelegramControl:
         from .content import pipelines
         cfg = self.poller.content
         ok, summary = await asyncio.to_thread(pipelines.execute_draft, cfg, d)
+        log.info("telegram approve #%s: ok=%s %s", d["id"], ok, summary[:300])
         d["result"] = summary
         if ok:
             d["status"] = "posted"

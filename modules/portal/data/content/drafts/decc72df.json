@@ -1,0 +1,26 @@
+{
+ "id": "decc72df",
+ "created": 1794888840.760708,
+ "expires": 1794932040.760708,
+ "status": "posted",
+ "kind": "trending",
+ "pipeline": "manual",
+ "title": "Bitcoin ETF Flows Turn Positive",
+ "text": "After a period of outflows, Bitcoin ETFs have seen renewed inflows. This shift indicates growing institutional interest and confidence in Bitcoin as an asset class. The renewed buying pressure could support Bitcoin's price in the short to medium term, potentially signaling the start of a new upward trend. Investors are closely watching these flows for further confirmation of market sentiment.\n\nDisclaimer: This is not investment advice.\n\n#BitcoinETF $BTC",
+ "items": [
+  {
+   "account": 1,
+   "mode": "publish",
+   "label": "acc1",
+   "images": [
+    "/Users/aaa/Projects/Web3Hub/modules/portal/data/content/images/613206594dfa49638103a6fefa0eb4db.png"
+   ],
+   "coin_symbol": "BTC",
+   "use_extension": true,
+   "done": true
+  }
+ ],
+ "source_url": "trending-topic-#BitcoinETF",
+ "msg_id": 1523,
+ "result": "acc1: posted via API id=389110449920793 link=https://app.binance.com/uni-qr/cpos/389110449920793?r=B0WQTQH0&l=vi"
+}
