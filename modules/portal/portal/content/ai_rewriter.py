@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .ai_json import generate_json
+from .image_style import IMAGE_BRIEF_RULES
 from .coin_tags import extract_cashtags
 from .news_fetcher import NewsItem
 from .text_utils import ensure_tokens, strip_markdown
@@ -64,22 +65,7 @@ Yêu cầu:
   "title" (ngắn gọn, tối đa ~80 ký tự, có tính hút người đọc),
   "body" (nội dung bài viết — sự kiện rồi tới nhận định, có thể nhiều đoạn, dùng \\n để \
   xuống dòng),
-  "image_prompt" (mô tả BẰNG TIẾNG ANH cho một ảnh cover — PHẢI mô tả một CẢNH CỤ THỂ \
-  gắn trực tiếp với SỰ KIỆN của chính bài này, không phải một câu mood chung chung có \
-  thể dùng cho bất kỳ bài crypto nào khác. Nêu rõ các vật thể/biểu tượng cụ thể sẽ xuất \
-  hiện trong cảnh, dựa trên bản chất sự kiện, ví dụ: tin quy định/pháp lý → bóng dáng \
-  búa toà án hoặc toà nhà chính phủ cạnh một đồng coin cách điệu; tin hack/bảo mật → ổ \
-  khoá vỡ/dây xích đứt với các dòng mã nhị phân chảy ra; tin ETF/dòng tiền tổ chức → \
-  biểu đồ đi lên bên cạnh bóng dáng toà nhà ngân hàng/sàn giao dịch; tin niêm yết/ra mắt \
-  sản phẩm mới → vật thể/biểu tượng cách điệu đại diện cho sản phẩm đó đang xuất hiện/\
-  phát sáng. Nếu bài nhắc coin cụ thể, gợi ý dùng đúng tông màu thương hiệu của coin đó \
-  một cách cách điệu (không phải logo thật). TUYỆT ĐỐI không yêu cầu vẽ tên coin/ký hiệu/ \
-  chữ cái nào lên vật thể trong cảnh dù chỉ là "mang tính khái niệm" — mô hình vẽ ảnh AI \
-  luôn vẽ chữ bị méo/ngược/vô nghĩa, nên bất kỳ chỉ dẫn nào ngụ ý có chữ hiển thị (biển \
-  hiệu, nhãn, logo có tên) sẽ làm ảnh trông hỏng. Chỉ thể hiện coin qua màu sắc/hình khối, \
-  không qua tên chữ. Phong cách digital art / editorial illustration, KHÔNG chứa chữ/số/ \
-  ký tự/nhãn ở bất kỳ đâu trong ảnh, KHÔNG vẽ logo hay thương hiệu thật (Binance, biểu \
-  tượng Bitcoin/Ethereum chính thức...), KHÔNG vẽ khuôn mặt người có thật)."""
+  """ + IMAGE_BRIEF_RULES + """"""
 
 
 # Deterministic safety net for the disclaimer, same idea as text_utils.ensure_tokens for

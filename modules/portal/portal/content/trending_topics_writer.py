@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass
 
 from .ai_json import generate_json
+from .image_style import IMAGE_BRIEF_RULES
 from .coin_tags import extract_cashtags
 from .text_utils import ensure_tokens, strip_markdown
 
@@ -67,16 +68,8 @@ Yêu cầu khi relevant=true:
   "relevant" (boolean),
   "title" (ngắn gọn, tối đa ~80 ký tự — rỗng nếu relevant=false),
   "body" (nội dung bài viết, dùng \\n để xuống dòng — rỗng nếu relevant=false),
-  "image_prompt" (mô tả BẰNG TIẾNG ANH cho ảnh cover — PHẢI mô tả một CẢNH CỤ THỂ gắn \
-  trực tiếp với chính hashtag/sự kiện này, không phải mood chung chung. Nêu rõ vật thể/ \
-  biểu tượng cách điệu phù hợp với bản chất sự kiện (coin cụ thể → tông màu/hoạ tiết gợi \
-  nhớ tới coin đó một cách cách điệu; sự kiện vĩ mô như CPI/lãi suất → biểu đồ hoặc cán \
-  cân đang nghiêng; hack/bảo mật → ổ khoá vỡ; ETF/dòng tiền → toà nhà tài chính cạnh \
-  biểu đồ). TUYỆT ĐỐI không yêu cầu vẽ tên coin/ký hiệu/chữ cái lên vật thể dù chỉ "mang \
-  tính khái niệm" — mô hình vẽ ảnh AI luôn vẽ chữ bị méo/ngược, chỉ thể hiện qua màu sắc/ \
-  hình khối. Digital art / editorial illustration, KHÔNG chữ/số/ký tự/nhãn ở bất kỳ đâu \
-  trong ảnh, KHÔNG logo/thương hiệu thật, KHÔNG khuôn mặt người thật — rỗng nếu \
-  relevant=false)."""
+  """ + IMAGE_BRIEF_RULES + """
+  Leave image_prompt empty when relevant=false."""
 
 
 @dataclass

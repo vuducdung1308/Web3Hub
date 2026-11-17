@@ -21,6 +21,8 @@ COST_LOG_FILE = Path(__file__).resolve().parent.parent.parent / "data" / "conten
 # so OpenAI picks "auto"; $0.063 (medium) is used as a middle-of-the-road estimate.
 KNOWN_COST_PER_IMAGE = {
     ("gemini", "gemini-2.5-flash-image"): 0.039,
+    ("gemini", "gemini-3.1-flash-image"): 0.067,   # estimates for ~1K images
+    ("gemini", "gemini-3-pro-image"): 0.134,
     ("openai", "gpt-image-1"): 0.063,
     ("pollinations", "pollinations"): 0.0,
 }

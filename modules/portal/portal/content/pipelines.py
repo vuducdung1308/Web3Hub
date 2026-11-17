@@ -25,6 +25,7 @@ from .coin_tags import extract_cashtags
 from .cost_tracker import record_image_cost
 from .hot_movers import fetch_hot_movers
 from .hot_movers_writer import generate_hot_movers_post
+from .image_style import compose_prompt
 from .image_generator import (
     generate_cover_image,
     generate_cover_image_gemini,
@@ -99,6 +100,8 @@ def _make_cover_image(cfg: ContentSettings, prompt: str) -> Path | None:
     if not (cfg.generate_images and prompt):
         return None
     out_path = IMAGES_DIR / f"{uuid4().hex}.png"
+    prompt = compose_prompt(prompt, style=cfg.image_style, provider=cfg.image_provider, language=cfg.content_language,
+                            ratio=cfg.gemini_image_aspect_ratio, mascot=cfg.image_mascot)
     try:
         if cfg.image_provider == "pollinations":
             path = generate_cover_image_pollinations(

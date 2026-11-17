@@ -51,6 +51,8 @@ class ContentSettings:
     pollinations_image_width: int
     pollinations_image_height: int
     watermark_text: str
+    image_style: str  # "cartoon" (headline + characters + callouts) | "plain" (the writer's prompt as is)
+    image_mascot: str  # optional recurring character description, e.g. "a small green frog in a Bitcoin shirt"
 
     # News pipeline
     news_enabled: bool
@@ -134,6 +136,8 @@ def load_content_settings() -> ContentSettings:
         pollinations_image_width=int(os.environ.get("POLLINATIONS_IMAGE_WIDTH", "1344")),
         pollinations_image_height=int(os.environ.get("POLLINATIONS_IMAGE_HEIGHT", "768")),
         watermark_text=os.environ.get("WATERMARK_TEXT", ""),
+        image_style=os.environ.get("CONTENT_IMAGE_STYLE", "cartoon").strip().lower(),
+        image_mascot=os.environ.get("CONTENT_IMAGE_MASCOT", "").strip(),
         news_enabled=_bool(os.environ.get("CONTENT_NEWS_ENABLED"), default=True),
         news_interval_hours=int(os.environ.get("NEWS_INTERVAL_HOURS", "2")),
         news_posts_per_run=int(os.environ.get("NEWS_POSTS_PER_RUN", "1")),

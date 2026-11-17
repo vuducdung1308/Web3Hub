@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .ai_json import generate_json
+from .image_style import IMAGE_BRIEF_RULES
 from .hot_movers import Mover
 from .text_utils import ensure_tokens, strip_markdown
 
@@ -37,19 +38,8 @@ Requirements:
 - Reply with ONLY a JSON object with 3 keys:
   "title" (short, mentions the top gainer's name),
   "intro" (the opening text described above),
-  "image_prompt" (an ENGLISH description for a cover image — describe a SPECIFIC scene
-  tied to the actual data you were given, not a generic "volatile market" mood shot.
-  Reference the top mover's DIRECTION and the overall balance through shape/color/motif
-  ONLY — e.g. a rocket or surging light trail for a lopsided gainer-led move, a
-  cracking/falling motif for a lopsided loser-led move, a tug-of-war or split composition
-  for a balanced mix — something that would look wrong if swapped onto a different day's
-  data. Do NOT ask for the coin's name, ticker, or any word/letter to be written, labeled,
-  or spelled out anywhere in the scene, even "conceptually" or on an object — image models
-  render text as garbled, backwards nonsense, so any instruction that implies visible
-  lettering (a sign, a label, a logo with a name) will produce a broken-looking image.
-  Represent the coin only through color/shape motifs, never through its name. Digital
-  art / editorial illustration style, NO text/numbers/letters/labels anywhere in the
-  image, NO real logos or brands, NO real human faces)."""
+  """ + IMAGE_BRIEF_RULES + """
+  For this post the LABELS must be the top 2-3 movers' tickers with their exact 24h percentages from the data (e.g. "BTC +4.2%"), and the HEADLINE should name the leading side of the market."""
 
 
 @dataclass
