@@ -42,8 +42,24 @@ COMMANDS = [
     ("drafts", "Gửi lại các bản nháp đang chờ duyệt"),
     ("pause", "Tắt công tắc tổng Auto-posting"),
     ("resume", "Bật lại công tắc tổng Auto-posting"),
+    ("menu", "Hiện bàn phím nút"),
     ("help", "Danh sách lệnh"),
 ]
+
+# Persistent button keyboard under the message box. A tap sends the button's text as a normal message,
+# so each label maps to a command (or to the hashtag prompt).
+MENU = [
+    ["📝 Đăng bài", "🏷 Bài theo hashtag"],
+    ["👥 Follow SMF", "⏹ Dừng follow"],
+    ["📊 Trạng thái", "📋 Bản nháp"],
+    ["⏸ Tạm dừng", "▶️ Bật lại"],
+]
+MENU_COMMANDS = {
+    "📝 Đăng bài": "/post", "👥 Follow SMF": "/follow", "⏹ Dừng follow": "/follow_stop",
+    "📊 Trạng thái": "/status", "📋 Bản nháp": "/drafts", "⏸ Tạm dừng": "/pause", "▶️ Bật lại": "/resume",
+}
+HASHTAG_BUTTON = "🏷 Bài theo hashtag"
+HASHTAG_WAIT = 120
 
 HELP = """Lệnh (mọi lệnh làm thay đổi gì đều hỏi xác nhận trước):
 
@@ -79,6 +95,7 @@ class TelegramControl:
         self._follow_watch: Optional[Dict[str, Any]] = None
         self._task: Optional[asyncio.Task] = None
         self._warned_chats: set = set()
+        self._await_tag = 0.0          # until when the next plain message is taken as a hashtag
 
     @property
     def enabled(self) -> bool:
@@ -103,10 +120,14 @@ class TelegramControl:
             raise TelegramError(r.status_code, str(body.get("description", ""))[:200])
         return body["result"]
 
-    def send(self, text: str, markup: Optional[list] = None, reply_to: Optional[int] = None) -> int:
+    def send(self, text: str, markup: Optional[list] = None, reply_to: Optional[int] = None,
+             keyboard: bool = False) -> int:
         params: Dict[str, Any] = {"chat_id": self.chat_id, "text": text[:4000], "disable_web_page_preview": True}
         if markup:
             params["reply_markup"] = {"inline_keyboard": markup}
+        elif keyboard:
+            params["reply_markup"] = {"keyboard": [[{"text": b} for b in row] for row in MENU],
+                                      "resize_keyboard": True, "is_persistent": True}
         if reply_to:
             params["reply_to_message_id"] = reply_to
         return self._call("sendMessage", **params)["message_id"]
@@ -299,12 +320,23 @@ class TelegramControl:
             if d:
                 await self._edit_draft(d, text, m["message_id"])
             return
-        if not text.startswith("/"):
+        if text == HASHTAG_BUTTON:
+            self._await_tag = time.time() + HASHTAG_WAIT
+            await asyncio.to_thread(self.send, "Gửi hashtag bạn muốn viết bài, ví dụ: #BitcoinETF (thêm \"acc2\" nếu đăng ở tài khoản 2).")
             return
+        text = MENU_COMMANDS.get(text, text)
+        if not text.startswith("/"):
+            if self._await_tag > time.time():       # the answer to the hashtag prompt
+                self._await_tag = 0.0
+                tokens = text.split()
+                tag = tokens[0] if tokens[0].startswith("#") else "#" + tokens[0]
+                await self._cmd_post([tag] + [t for t in tokens[1:] if t.lower() in ("acc2", "2")])
+            return
+        self._await_tag = 0.0
         parts = text.split()
         cmd = parts[0][1:].split("@")[0].lower()
         args = parts[1:]
-        handler = {"start": self._cmd_help, "help": self._cmd_help, "status": self._cmd_status,
+        handler = {"start": self._cmd_menu, "menu": self._cmd_menu, "help": self._cmd_help, "status": self._cmd_status,
                    "drafts": self._cmd_drafts, "post": self._cmd_post, "follow": self._cmd_follow,
                    "follow_stop": self._cmd_follow_stop, "pause": self._cmd_pause, "resume": self._cmd_resume}.get(cmd)
         if handler is None:
@@ -404,7 +436,10 @@ class TelegramControl:
 
     # ------------------------------------------------------------------ commands
     async def _cmd_help(self, args: List[str]) -> None:
-        await asyncio.to_thread(self.send, HELP)
+        await asyncio.to_thread(self.send, HELP, None, None, True)
+
+    async def _cmd_menu(self, args: List[str]) -> None:
+        await asyncio.to_thread(self.send, "Bàn phím nút đã bật ở dưới. Gõ /help để xem chi tiết từng lệnh.", None, None, True)
 
     async def _cmd_status(self, args: List[str]) -> None:
         from . import smf
