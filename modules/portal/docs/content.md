@@ -291,3 +291,16 @@ failure only redoes the account that failed.
 
 Security: updates from any chat other than `TELEGRAM_CHAT_ID` are ignored. A commanded run still goes through the
 approval gate, so `/post` -> Xác nhận -> draft -> Đăng is two taps on purpose.
+
+## Trade-call follow-ups (TP / SL / daily)
+
+Every signal post you approve is saved in `data/content/tracked_calls.json` (entry, SL, TP1, TP2, which account(s) it went to).
+A scheduled run (`signal_updates`, every 15 min) replays the 5-minute candles against those levels and drafts a post when:
+
+- TP1 is hit (take partial profit, SL moves to entry), TP2 is hit (call closed), the stop is hit, price returns to entry after TP1
+  (breakeven), or a call has hit nothing for 7 days (closed as expired);
+- once a day (`SIGNAL_UPDATE_HOUR`, default 09:00) for a round-up of every open call (price, % vs entry, SL, TP1/TP2).
+
+All numbers come from code, no AI. The drafts go to Telegram first like every other post (kind `update` / `daily`, expire after 3h / 10h).
+Env: `CONTENT_SIGNAL_UPDATES_ENABLED`, `SIGNAL_UPDATES_INTERVAL_MINUTES`, `SIGNAL_UPDATE_HOUR`; also editable on the /content page.
+Telegram: `/calls` lists the open calls, `/update` drafts a round-up now. A stop is assumed to hit before a target when one candle spans both.

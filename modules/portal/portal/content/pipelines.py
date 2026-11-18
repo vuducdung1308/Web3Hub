@@ -18,7 +18,7 @@ import threading
 from pathlib import Path
 from uuid import uuid4
 
-from . import approval
+from . import approval, signal_tracker
 from .ai_rewriter import rewrite_news_item
 from .binance_square_client import BinanceSquareClient, BinanceSquareError
 from .chart_generator import generate_signal_chart
@@ -517,7 +517,7 @@ def _make_pnl_card(cfg: ContentSettings, symbol: str, direction: str, entry_pric
 
 def _finalize_and_post(
     cfg: ContentSettings, post, make_chart, kind: str, chosen: str, telegram,
-    *, direction: Optional[str] = None, entry_price: Optional[float] = None,
+    *, direction: Optional[str] = None, entry_price: Optional[float] = None, call: Optional[dict] = None,
 ) -> str:
     """Shared tail for both the scheduled signals-auto scan and an instant watchlist
     post: render the chart, publish (to the primary account, and to the second one too
@@ -557,7 +557,7 @@ def _finalize_and_post(
         if acc2_on:
             items.append({"account": 2, "mode": "square", "label": "acc2", "images": [str(chart_path)] if chart_path else []})
         d = approval.queue(kind="signal", pipeline="signals_auto", title=post.title, text=post_text, items=items,
-                           source_url=f"signals-auto-{kind}")
+                           source_url=f"signals-auto-{kind}", call=call)
         if d is None:
             return f"{kind} {chosen} -> not posted: approval is required but Telegram is not available"
         dedupe = _load_dedupe()
@@ -573,6 +573,10 @@ def _finalize_and_post(
     ok = [(link, note) for posted, link, note in results if posted]
 
     if ok:
+        if call:      # remember the call: TP/SL and daily follow-ups are written from this record
+            reached = [{"account": n, "label": f"acc{n}", "link": link}
+                       for n, (posted, link, _) in zip((1, 2), results) if posted]
+            signal_tracker.register({**call, "id": uuid4().hex[:8]}, reached)
         dedupe = _load_dedupe()
         dedupe[chosen] = datetime.now(timezone.utc).isoformat()
         _save_dedupe(dedupe)
@@ -611,6 +615,7 @@ def post_signal_now(cfg: ContentSettings, signal, candles, telegram=None) -> str
     return _finalize_and_post(
         cfg, post, make_chart, "signal", signal.symbol, telegram,
         direction=signal.direction, entry_price=signal.entry,
+        call=signal_tracker.call_from_signal(signal),
     )
 
 
@@ -661,6 +666,7 @@ def run_signals_auto(cfg: ContentSettings, telegram=None) -> str:
         return _finalize_and_post(
             cfg, post, make_chart, "signal", symbol, telegram,
             direction=signal.direction, entry_price=signal.entry,
+            call=signal_tracker.call_from_signal(signal),
         )
 
     # No entry qualifies this pass -> post nothing (paused at the user's request: only
@@ -713,7 +719,8 @@ def execute_draft(cfg: ContentSettings, draft: dict) -> tuple[bool, str]:
         images = [p for p in it.get("images", []) if Path(p).exists()]
         try:
             if it["mode"] == "square":
-                ok, _, note = _post_to_square(key, label, text, images, SimpleNamespace(title=draft["title"]), draft["kind"])
+                ok, link, note = _post_to_square(key, label, text, images, SimpleNamespace(title=draft["title"]), draft["kind"])
+                it["link"] = link
             else:
                 ok, note = _publish(cfg2, text, image_paths=images or None, coin_symbol=it.get("coin_symbol"),
                                     square_api_key=key, use_extension=it.get("use_extension", False))
@@ -727,4 +734,16 @@ def execute_draft(cfg: ContentSettings, draft: dict) -> tuple[bool, str]:
         all_ok = all_ok and ok
         it["done"] = bool(ok)               # the caller saves the draft: a retry only redoes what failed
         notes.append(note)
+    if draft.get("call"):                   # a trade call went out: remember it so TP/SL/daily updates can follow
+        reached = [{"account": it["account"], "label": it.get("label", f"acc{it['account']}"), "link": it.get("link")}
+                   for it in draft["items"] if it.get("done")]
+        try:
+            signal_tracker.register({**draft["call"], "id": draft["id"]}, reached)
+        except Exception:
+            log.exception("could not track call of draft %s", draft.get("id"))
     return all_ok, "; ".join(notes)
+
+
+def run_signal_updates(cfg: ContentSettings, telegram=None) -> str:
+    """Scheduled: TP/SL events and the daily round-up for the calls already posted."""
+    return signal_tracker.run(cfg, telegram)

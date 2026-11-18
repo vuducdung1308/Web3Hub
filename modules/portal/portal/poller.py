@@ -177,7 +177,8 @@ class Poller:
             # Every pipeline loop always runs; each tick re-reads the live config and does
             # nothing while that pipeline (or the master switch) is off, so toggling it on
             # in the portal UI works without a restart.
-            for name, stagger in (("news", 20), ("hot_movers", 40), ("hot_movers_acc2", 50), ("signals_auto", 60)):
+            for name, stagger in (("news", 20), ("hot_movers", 40), ("hot_movers_acc2", 50), ("signals_auto", 60),
+                                ("signal_updates", 70)):
                 self._tasks.append(asyncio.create_task(
                     self._scheduled_loop(name, stagger), name=f"portal-content-{name}-loop"))
 

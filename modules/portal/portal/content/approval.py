@@ -26,9 +26,9 @@ log = logging.getLogger("portal.content.approval")
 
 DRAFTS_DIR = DATA_DIR / "drafts"
 QUEUED = "queued for approval"
-TTL_HOURS = {"signal": 1.0}          # prices go stale fast; everything else is good for half a day
+TTL_HOURS = {"signal": 1.0, "update": 3.0, "daily": 10.0}          # prices go stale fast; everything else is good for half a day
 DEFAULT_TTL_HOURS = 12.0
-PENDING_CAP = {"signals_auto": 3}    # how many drafts of one pipeline may wait at once (default 1)
+PENDING_CAP = {"signals_auto": 3, "signal_updates": 6}    # how many drafts of one pipeline may wait at once (default 1)
 
 _lock = threading.RLock()
 _notifier: Optional[Callable[[Dict[str, Any]], bool]] = None
@@ -124,7 +124,8 @@ def claim(draft_id: str, new_status: str) -> Optional[Dict[str, Any]]:
 
 
 def queue(*, kind: str, pipeline: str, title: str, text: str, items: List[Dict[str, Any]],
-          source_url: str = "", ttl_hours: Optional[float] = None, image_prompt: str = "") -> Optional[Dict[str, Any]]:
+          source_url: str = "", ttl_hours: Optional[float] = None, image_prompt: str = "",
+          call: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """Save a draft and show it to the owner. Returns None (nothing saved) if approval is
     unavailable or the owner could not be reached."""
     if _notifier is None:
@@ -133,6 +134,8 @@ def queue(*, kind: str, pipeline: str, title: str, text: str, items: List[Dict[s
     draft = {"id": uuid4().hex[:8], "created": time.time(), "expires": time.time() + ttl * 3600,
              "status": "pending", "kind": kind, "pipeline": pipeline, "title": title, "text": text,
              "items": items, "source_url": source_url, "msg_id": None, "result": "", "image_prompt": image_prompt}
+    if call:
+        draft["call"] = call          # the trade levels: tracked for follow-ups once this draft is posted
     save(draft)
     try:
         ok = _notifier(draft)

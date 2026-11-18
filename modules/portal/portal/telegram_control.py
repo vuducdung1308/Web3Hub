@@ -61,6 +61,7 @@ MENU = [
     ["📋 Bản nháp", "📊 Trạng thái"],
     ["🔍 Quét SMF", "👥 Follow SMF"],
     ["📑 Excel SMF", "⏹ Dừng SMF"],
+    ["📌 Lệnh đang theo dõi", "🔔 Cập nhật ngay"],
     ["⏸ Tạm dừng", "▶️ Bật lại"],
 ]
 UPLOAD_DIR = DATA_DIR / "images"
@@ -68,7 +69,7 @@ PHOTO_DEBOUNCE = 3.0           # an album arrives as several updates: wait until
 PHOTO_WAIT = 300           # how long a photo that could belong to several drafts waits for you to pick one
 MENU_COMMANDS = {
     "📝 Đăng bài": "/post", "✏️ Sửa bài": "/edit", "🖼 Đổi ảnh": "/image", "👥 Follow SMF": "/follow", "⏹ Dừng SMF": "/smf_stop", "🔍 Quét SMF": "/scan", "📑 Excel SMF": "/excel",
-    "📊 Trạng thái": "/status", "📋 Bản nháp": "/drafts", "⏸ Tạm dừng": "/pause", "▶️ Bật lại": "/resume",
+    "📌 Lệnh đang theo dõi": "/calls", "🔔 Cập nhật ngay": "/update", "📊 Trạng thái": "/status", "📋 Bản nháp": "/drafts", "⏸ Tạm dừng": "/pause", "▶️ Bật lại": "/resume",
 }
 EDIT_WAIT = 600
 
@@ -104,6 +105,8 @@ HELP = """Lệnh (mọi lệnh làm thay đổi gì đều hỏi xác nhận tr�
 /excel — gửi file Excel tổng của mọi SMF đã quét
 /follow — chạy 1 lượt follow SMF (ratio < 2, tối đa 15 người)
 /smf_stop (hoặc /follow_stop) — dừng lượt quét hoặc follow đang chạy
+/calls — các lệnh tín hiệu đã đăng và đang được theo dõi (giá, SL, TP)
+/update — viết ngay bài cập nhật giá/SL/TP của các lệnh đang mở (bản nháp gửi về đây để duyệt). Bot cũng tự gửi bản nháp khi lệnh chạm TP1/TP2/SL, và một bản cập nhật mỗi ngày.
 /pause, /resume — tắt/bật Auto-posting
 /status — trạng thái
 /drafts — gửi lại các bản nháp chờ duyệt
@@ -408,7 +411,7 @@ class TelegramControl:
         log.info("telegram command /%s %s", cmd, " ".join(args))
         handler = {"start": self._cmd_menu, "menu": self._cmd_menu, "help": self._cmd_help, "status": self._cmd_status,
                    "drafts": self._cmd_drafts, "post": self._cmd_post, "follow": self._cmd_follow,
-                   "follow_stop": self._cmd_smf_stop, "smf_stop": self._cmd_smf_stop, "scan": self._cmd_scan, "excel": self._cmd_excel, "edit": self._cmd_edit, "image": self._cmd_image, "pause": self._cmd_pause, "resume": self._cmd_resume}.get(cmd)
+                   "follow_stop": self._cmd_smf_stop, "smf_stop": self._cmd_smf_stop, "scan": self._cmd_scan, "excel": self._cmd_excel, "calls": self._cmd_calls, "update": self._cmd_update, "edit": self._cmd_edit, "image": self._cmd_image, "pause": self._cmd_pause, "resume": self._cmd_resume}.get(cmd)
         if handler is None:
             await asyncio.to_thread(self.send, "Lệnh không có. Gõ /help để xem danh sách.")
             return
@@ -858,6 +861,28 @@ class TelegramControl:
         f = smf.follow_snapshot()
         lines.append("👥 Follow: " + ("chưa chạy" if not f else f"{f['status']} ({f['acted']}/{f['batch']})"))
         await asyncio.to_thread(self.send, "\n".join(lines))
+
+    async def _cmd_calls(self, args: List[str]) -> None:
+        from .content import signal_tracker
+        await asyncio.to_thread(self.send, signal_tracker.summary_vi())
+
+    async def _cmd_update(self, args: List[str]) -> None:
+        from .content import signal_tracker
+        cfg = self.poller.content
+        if cfg is None:
+            await asyncio.to_thread(self.send, "Content subsystem không khả dụng.")
+            return
+        n = len(signal_tracker.open_calls())
+        if not n:
+            await asyncio.to_thread(self.send, "Chưa có lệnh nào đang mở để cập nhật.")
+            return
+
+        async def action() -> str:
+            async with self._run_lock:
+                note = await asyncio.to_thread(lambda: signal_tracker.run(cfg, self.poller.telegram, force_daily=True))
+            return f"✅ Xong: {note}"
+
+        await self._ask(f"Cập nhật giá / SL / TP cho {n} lệnh đang mở\n{self._post_mode()}", action)
 
     async def _cmd_drafts(self, args: List[str]) -> None:
         pend = approval.pending()

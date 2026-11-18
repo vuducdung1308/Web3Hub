@@ -76,6 +76,15 @@ GROUPS: List[Dict[str, Any]] = [
         ],
     },
     {
+        "id": "signal_updates", "title": "Trade-call updates", "pipeline": "signal_updates",
+        "blurb": "Every signal that gets posted is remembered. This writes a follow-up when TP1, TP2 or the stop is hit, plus one daily round-up of the open calls. Drafts go to Telegram first.",
+        "fields": [
+            _f("signal_updates_enabled", "Enabled", "bool", primary=True),
+            _f("signal_updates_interval_minutes", "Check prices every (minutes)", "int", min=5, max=240),
+            _f("signal_update_hour", "Daily update at (hour, 0-23)", "int", min=0, max=23),
+        ],
+    },
+    {
         "id": "hot_movers", "title": "Hot movers — account 1", "pipeline": "hot_movers",
         "blurb": "Top gainers/losers post. Tries a trending-topic post first if that is enabled below.",
         "fields": [
@@ -269,6 +278,8 @@ PIPELINES = {
         lambda c: c.hot_movers_2_interval_hours * 3600, "run_hot_movers_acc2"),
     "signals_auto": (
         lambda c: c.signals_auto_enabled, lambda c: c.signals_auto_interval_minutes * 60, "run_signals_auto"),
+    "signal_updates": (
+        lambda c: c.signal_updates_enabled, lambda c: c.signal_updates_interval_minutes * 60, "run_signal_updates"),
 }
 
 

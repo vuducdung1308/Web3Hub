@@ -106,6 +106,7 @@ async def lifespan(_app: FastAPI):
                 ("hot_movers_acc2", cs.hot_movers_2_enabled and bool(cs.binance_square_api_key_2)),
                 ("trending_topics", cs.trending_topics_enabled),
                 ("signals_auto", cs.signals_auto_enabled),
+                ("signal_updates", cs.signal_updates_enabled),
             ) if on
         ]
         log.info(

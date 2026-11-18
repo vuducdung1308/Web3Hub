@@ -116,6 +116,11 @@ class ContentSettings:
     trending_topics_enabled: bool = True
     signals_auto_acc2_enabled: bool = True
 
+    # Follow-up posts on trade calls already published (signal_tracker.py): TP/SL events and a daily round-up.
+    signal_updates_enabled: bool = True
+    signal_updates_interval_minutes: int = 15
+    signal_update_hour: int = 9
+
 
 def load_content_settings() -> ContentSettings:
     return ContentSettings(
@@ -177,4 +182,7 @@ def load_content_settings() -> ContentSettings:
         pnl_card_qr_url=os.environ.get("PNL_CARD_QR_URL", ""),
         trending_topics_enabled=_bool(os.environ.get("CONTENT_TRENDING_TOPICS_ENABLED"), default=True),
         signals_auto_acc2_enabled=_bool(os.environ.get("CONTENT_SIGNALS_AUTO_ACC2_ENABLED"), default=True),
+        signal_updates_enabled=_bool(os.environ.get("CONTENT_SIGNAL_UPDATES_ENABLED"), default=True),
+        signal_updates_interval_minutes=int(os.environ.get("SIGNAL_UPDATES_INTERVAL_MINUTES", "15")),
+        signal_update_hour=int(os.environ.get("SIGNAL_UPDATE_HOUR", "9")),
     )
