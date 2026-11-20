@@ -24,6 +24,7 @@ from .smf import router as smf_router
 from .market import klines_raw, symbol_exists
 from .poller import Hub, Poller
 from .content_admin import build_router as build_content_router
+from .scorecard import ScorecardService, build_router as build_scorecard_router
 from .settings import default_watchlist, load_portal_settings
 from .store import DEFAULT_ALERT_CONFIG, Store
 from .telegram_control import TelegramControl
@@ -43,6 +44,7 @@ def _mark_price(symbol: str):
 
 
 trading = TradingService(load_trading_config(), store, _mark_price)
+scorecard = ScorecardService(store, _mark_price, db_path=str(settings.db_path))
 
 try:
     from .content.settings import load_content_settings
@@ -126,6 +128,7 @@ app = FastAPI(title="Binance Agent OS Signal Portal", version="1.0", lifespan=li
 app.include_router(hub_router)
 app.include_router(smf_router)
 app.include_router(build_content_router(poller))
+app.include_router(build_scorecard_router(scorecard))
 
 
 # ----------------------------- models -----------------------------

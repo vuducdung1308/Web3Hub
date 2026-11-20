@@ -330,6 +330,18 @@ class Store:
             self.db.commit()
             return cur.lastrowid
 
+    def all_signal_events(self) -> List[dict]:
+        """Every signal_event row, oldest first (read-only; input of the scorecard)."""
+        with _LOCK:
+            rows = self.db.execute("SELECT * FROM signal_event ORDER BY id").fetchall()
+        return [dict(r) for r in rows]
+
+    def signal_event_fingerprint(self) -> tuple:
+        """(MAX(id), COUNT(*)) of signal_event: changes whenever a row is added or removed."""
+        with _LOCK:
+            row = self.db.execute("SELECT MAX(id), COUNT(*) FROM signal_event").fetchone()
+        return (row[0] or 0, row[1])
+
     def touch_signal(self, event_id: int) -> None:
         with _LOCK:
             self.db.execute(
