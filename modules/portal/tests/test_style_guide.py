@@ -33,6 +33,16 @@ class GuideTests(unittest.TestCase):
         for s in ("## 1.", "## 2.", "## 4.", "## 5.", "## 6.", "format cố định"):
             self.assertIn(s, g)
 
+    def test_examples_only_in_full_guide(self):
+        self.assertIn("Ví dụ minh hoạ", full_guide())
+        self.assertIn("KHÔNG viết như thế này", full_guide())
+        self.assertNotIn("Ví dụ minh hoạ", core_guide())
+
+    def test_english_hedge_ban_in_both(self):
+        for g in (full_guide(), core_guide()):
+            self.assertIn('"could"', g)
+            self.assertIn('"remains to be seen"', g)
+
     def test_prompts_carry_the_right_variant(self):
         full = [ai_rewriter.REWRITE_SYSTEM_PROMPT, trending_topics_writer.TRENDING_TOPIC_SYSTEM_PROMPT]
         core = [hot_movers_writer.HOT_MOVERS_SYSTEM_PROMPT, signal_writer.SIGNAL_SYSTEM_PROMPT,

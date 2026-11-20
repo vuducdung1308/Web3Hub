@@ -21,6 +21,7 @@ import re
 from pathlib import Path
 
 GUIDE_PATH = Path(__file__).resolve().parent / "prompts" / "square_style.md"
+EXAMPLES_PATH = Path(__file__).resolve().parent / "prompts" / "square_examples.md"
 
 _SECTION_3 = re.compile(r"^## 3\..*?(?=^## 4\.)", re.MULTILINE | re.DOTALL)
 
@@ -29,6 +30,10 @@ _APPLY_COMMON = """\
 - Ngôn ngữ đầu ra theo đúng yêu cầu trong tin nhắn người dùng. Nếu là tiếng Anh: giữ \
 nguyên cấu trúc, giọng văn và mọi quy tắc ở trên, dịch nhãn tiêu đề sang tương đương \
 (vd "🚨BREAKING:", "SAD NEWS:") và bỏ qua quy tắc xưng hô riêng của tiếng Việt.
+- Từ mơ hồ bị cấm ở phần tin chính, áp dụng cho cả tiếng Anh: "could", "may", "might", \
+"potentially", "remains to be seen", "time will tell", "continues to evolve", \
+"market dynamics", "a combination of factors", "investors are closely watching". Mỗi \
+câu phải mang một thông tin hoặc một con số; câu độn không có thông tin thì bỏ.
 - Binance Square hiển thị plain text: không dùng "##" hay bất kỳ ký hiệu markdown nào. \
 Tiêu đề mục (nếu có) viết thành một dòng riêng.
 - Không tự viết disclaimer: hệ thống tự thêm một dòng ngắn ở cuối bài.
@@ -50,8 +55,14 @@ def _raw() -> str:
     return GUIDE_PATH.read_text(encoding="utf-8").strip()
 
 
+def _examples() -> str:
+    return EXAMPLES_PATH.read_text(encoding="utf-8").strip()
+
+
 def full_guide() -> str:
-    return _HEADER + _raw() + "\n\n" + _APPLY_COMMON + _FOOTER
+    """Free-form posts also get prompts/square_examples.md: small models (flash-lite)
+    follow a worked example far better than a list of rules."""
+    return _HEADER + _raw() + "\n\n" + _APPLY_COMMON + "\n\n" + _examples() + _FOOTER
 
 
 def core_guide() -> str:
