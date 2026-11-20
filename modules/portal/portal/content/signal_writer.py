@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .ai_json import generate_json
+from .style_guide import core_guide
 from .text_utils import ensure_tokens, strip_markdown
 from ..engine.signal_engine import ExitEvent, TradeSignal
 
@@ -56,6 +57,8 @@ Requirements:
 - Reply with ONLY a JSON object with 2 keys: "title" (short, includes the coin name — used
   only for internal logs/notifications, never shown in the post itself) and "reason" (the
   string described above)."""
+SIGNAL_SYSTEM_PROMPT += "\n\n" + core_guide()  # house style (style_guide.py), minus post types
+
 
 
 # One functional icon per section/line (like the reference layout) — NOT hype-spam.
@@ -490,6 +493,8 @@ Requirements:
 - Reply with ONLY a JSON object with 2 keys: "title" (short, includes the coin — used
   only for internal logs/notifications, never shown in the post itself) and "reason"
   (the string described above)."""
+MARKET_READ_SYSTEM_PROMPT += "\n\n" + core_guide()  # house style (style_guide.py), minus post types
+
 
 
 def generate_market_read_post(

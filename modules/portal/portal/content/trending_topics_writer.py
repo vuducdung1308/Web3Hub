@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from .ai_json import generate_json
 from .image_style import IMAGE_BRIEF_RULES
 from .coin_tags import extract_cashtags
-from .text_utils import ensure_tokens, strip_markdown
+from .style_guide import full_guide
+from .text_utils import ensure_disclaimer, ensure_tokens, strip_markdown
 
 TRENDING_TOPIC_SYSTEM_PROMPT = """Bạn là biên tập viên nội dung crypto cho Binance Square.
 
@@ -46,28 +47,26 @@ chuyên về crypto. Khi relevant=false, để "title"/"body"/"image_prompt" là
 — KHÔNG cố viết bài cho chủ đề không liên quan.
 
 BƯỚC 2 — Nếu liên quan tới crypto: viết một bài NGUYÊN BẢN (không chỉ diễn giải lại \
-hashtag thành câu) theo đúng công thức của Binance Square: "Sự kiện là gì + Nhận định \
-của bạn + (gợi ý giao dịch nếu phù hợp)". Phần nhận định là điều khiến người đọc dừng \
-lại, không phải việc tóm tắt lại hashtag.
+hashtag thành câu) theo hướng dẫn văn phong dưới đây, chọn dạng bài phù hợp với chủ đề \
+(thường là Dạng A).
 
-Yêu cầu khi relevant=true:
-- Viết TOÀN BỘ nội dung bằng đúng ngôn ngữ được chỉ định trong tin nhắn người dùng bên \
-  dưới.
-- Không bịa thêm số liệu/sự kiện ngoài những gì được cung cấp — nếu hashtag không đủ \
-  chi tiết, hãy viết ở mức khái quát (xu hướng/tâm lý thị trường) thay vì bịa chi tiết \
-  cụ thể không có thật.
-- Câu đầu tiên nêu thẳng sự kiện/chủ đề, đủ sức hút trong 3 giây đầu.
-- Sau đó là một đoạn nhận định/phân tích tác động dài tối thiểu ~50 từ.
+""" + full_guide() + """
+
+YÊU CẦU KỸ THUẬT khi relevant=true (ưu tiên hơn hướng dẫn văn phong nếu mâu thuẫn):
+- Không bịa thêm số liệu/sự kiện ngoài những gì được cung cấp. Số liệu duy nhất bạn có \
+  là số bài và lượt xem của hashtag. Nếu không đủ chi tiết, viết ngắn ở mức khái quát \
+  (xu hướng/tâm lý thị trường) thay vì bịa chi tiết cụ thể.
 - Nếu chủ đề liên quan tới (các) đồng coin cụ thể, HOẶC một cổ phiếu được giao dịch dạng \
-  token hóa trên Binance (vd Apple, Tesla, Nvidia, Coinbase...), chèn $CASHTAG tương ứng \
-  (vd $BTC, $AAPL) tự nhiên trong bài — không bịa cashtag cho coin/cổ phiếu không liên quan.
-- Không đưa lời khuyên đầu tư. Luôn kết một dòng miễn trừ trách nhiệm ngắn, đúng ngôn \
-  ngữ yêu cầu.
+  token hóa trên Binance (vd Apple, Tesla, Nvidia, Coinbase...), dùng $CASHTAG tương ứng \
+  (vd $BTC, $AAPL) — không bịa cashtag cho coin/cổ phiếu không liên quan.
+- Không bịa hành động giao dịch cá nhân hay vị thế đang giữ.
 - KHÔNG dùng markdown (không **, *, `, không heading #).
+- KHÔNG viết dòng miễn trừ trách nhiệm: hệ thống tự thêm.
 - Trả lời DUY NHẤT một JSON object với 4 khoá:
   "relevant" (boolean),
-  "title" (ngắn gọn, tối đa ~80 ký tự — rỗng nếu relevant=false),
-  "body" (nội dung bài viết, dùng \\n để xuống dòng — rỗng nếu relevant=false),
+  "title" (tiêu đề theo dạng bài, tối đa ~100 ký tự — rỗng nếu relevant=false),
+  "body" (thân bài, không lặp lại tiêu đề, dùng \\n để xuống dòng; hashtag nếu có thì \
+  đặt ở dòng cuối — rỗng nếu relevant=false),
   """ + IMAGE_BRIEF_RULES + """
   Leave image_prompt empty when relevant=false."""
 
@@ -130,10 +129,12 @@ def generate_trending_topic_post(
         tags = cashtags or [t.upper() for t in re.findall(r"\$[A-Za-z]{2,10}\b", body)]
         tags = list(dict.fromkeys(tags))[:2] or list(fallback_cashtags)
         body = re.sub(rf"\s*{re.escape(hashtag)}\s*$", "", body).rstrip()
+        body = ensure_disclaimer(body, language)
         return TrendingTopicPost(
             relevant=True, title=title, body=f"{body}\n\n{hashtag} {' '.join(tags)}",
             image_prompt=strip_markdown(payload.get("image_prompt", "")).strip(),
         )
+    body = ensure_disclaimer(body, language)
     body = ensure_tokens(body, [hashtag] + cashtags)
 
     return TrendingTopicPost(

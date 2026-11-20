@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .ai_json import generate_json
+from .style_guide import core_guide
 from .image_style import IMAGE_BRIEF_RULES
 from .hot_movers import Mover
 from .text_utils import ensure_tokens, strip_markdown
@@ -40,6 +41,8 @@ Requirements:
   "intro" (the opening text described above),
   """ + IMAGE_BRIEF_RULES + """
   For this post the LABELS must be the top 2-3 movers' tickers with their exact 24h percentages from the data (e.g. "BTC +4.2%"), and the HEADLINE should name the leading side of the market."""
+HOT_MOVERS_SYSTEM_PROMPT += "\n\n" + core_guide()  # house style (style_guide.py), minus post types
+
 
 
 @dataclass

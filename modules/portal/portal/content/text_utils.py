@@ -40,7 +40,43 @@ def ensure_tokens(body: str, tokens: list[str] | None) -> str:
     missing = [t for t in tokens if t.lower() not in body_lower]
     if not missing:
         return body
+    lines = body.rstrip().split("\n")
+    if _TAG_LINE.match(lines[-1].strip()):  # join an existing trailing tag line
+        lines[-1] = lines[-1].rstrip() + " " + " ".join(missing)
+        return "\n".join(lines)
     return body.rstrip() + "\n\n" + " ".join(missing)
+
+
+_TAG_LINE = re.compile(r"^(?:[#$][^\s#$]+\s*)+$")
+
+
+def append_before_tags(body: str, line: str) -> str:
+    """Add `line` as its own paragraph at the end of `body`, but above a trailing line made
+    only of #hashtags / $cashtags, so tags stay the very last thing in the post."""
+    lines = body.rstrip().split("\n")
+    if len(lines) > 1 and _TAG_LINE.match(lines[-1].strip()):
+        head = "\n".join(lines[:-1]).rstrip()
+        return f"{head}\n\n{line}\n\n{lines[-1].strip()}"
+    return body.rstrip() + "\n\n" + line
+
+
+# Deterministic disclaimer: the style guide tells the model NOT to write one (it tends to
+# write long ones), so code adds one short line instead — unless the model wrote its own.
+_DISCLAIMER_MARKERS = [
+    "không phải lời khuyên đầu tư", "không phải là lời khuyên đầu tư", "miễn trừ trách nhiệm",
+    "tự nghiên cứu", "dyor",
+    "not financial advice", "not investment advice", "not a financial advice", "do your own research",
+]
+DISCLAIMER_LINE = {
+    "vi": "Không phải lời khuyên đầu tư. DYOR.",
+    "en": "Not financial advice. DYOR.",
+}
+
+
+def ensure_disclaimer(body: str, language: str) -> str:
+    if any(marker in body.lower() for marker in _DISCLAIMER_MARKERS):
+        return body
+    return append_before_tags(body, DISCLAIMER_LINE.get(language, DISCLAIMER_LINE["en"]))
 
 
 def parse_first_json_object(text: str) -> dict:
