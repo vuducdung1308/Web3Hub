@@ -307,8 +307,11 @@ def _try_trending_topic_locked(
         cover = _make_cover_image(cfg, post.image_prompt) if attach_image else None
         first_coin = (extract_cashtags(post.body, limit=1) or [None])[0]
         first_coin = first_coin.lstrip("$") if first_coin else None
+        # Title first, like news / hot movers: the style guide puts the 🚨 label + hook in the
+        # title, so posting only the body dropped the post's first line.
+        post_text = f"{post.title}\n\n{post.body}" if post.title else post.body
         posted, note = _publish(
-            cfg, post.body, image_paths=[str(cover)] if cover else None, coin_symbol=first_coin,
+            cfg, post_text, image_paths=[str(cover)] if cover else None, coin_symbol=first_coin,
             square_api_key=square_api_key, use_extension=use_extension,
             meta={"kind": "trending", "pipeline": pipeline or ("hot_movers_acc2" if account_label else "hot_movers"),
                   "title": post.title, "source_url": f"trending-topic-{topic['hashtag']}{account_label}",

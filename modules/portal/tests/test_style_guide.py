@@ -105,6 +105,28 @@ class WriterTests(unittest.TestCase):
             self.assertTrue(all(tok[0] in "#$" for tok in last.split()), last)
 
 
+class TrendingPublishTests(unittest.TestCase):
+    def test_title_is_posted_above_body(self):
+        from types import SimpleNamespace
+        from portal.content import pipelines
+        post = trending_topics_writer.TrendingTopicPost(
+            relevant=True, title="🚨 BREAKING: $BTC DROPS BELOW 60K", body="Body.\n\n#BTCdropunder60k $BTC")
+        cfg = SimpleNamespace(gemini_api_key="k", openai_api_key="", trending_topics_text_provider="gemini",
+                              trending_topics_text_model="m", trending_topics_scan_limit=5,
+                              trending_topics_dedupe_hours=24, content_language="en", dry_run=False)
+        topic = {"hashtag": "#BTCdropunder60k"}
+        with mock.patch.object(pipelines, "fetch_trending_topics", return_value=[topic]), \
+                mock.patch.object(pipelines, "generate_trending_topic_post", return_value=post), \
+                mock.patch.object(pipelines, "_load_dedupe", return_value={}), \
+                mock.patch.object(pipelines, "_save_dedupe"), \
+                mock.patch.object(pipelines, "_publish", return_value=(False, "queued")) as pub, \
+                mock.patch.object(pipelines.approval, "is_queued", return_value=True):
+            pipelines._try_trending_topic_locked(cfg, None, square_api_key="s", use_extension=False,
+                                                 account_label="", attach_image=False)
+        text = pub.call_args[0][1]
+        self.assertTrue(text.startswith("🚨 BREAKING: $BTC DROPS BELOW 60K\n\nBody."), text)
+
+
 def _news_extra() -> dict:
     """NewsItem may grow fields; fill any required ones beyond the four used here."""
     import dataclasses
