@@ -282,7 +282,7 @@ failure only redoes the account that failed.
 | `/post news`, `/post signals` | the news / signals pipelines now |
 | `/scan @handle [depth 1-3] [max=30] [pace=slow] [ratio=40]` | scan the Kaito Top Smart Followers of an X account (plain `/scan` asks for the handle). The hub marks the job `pending_start`; the Chrome extension (>= 1.6.0) picks it up on its 30 s alarm. When it ends the bot sends the result summary and the scan's Excel file. |
 | `/excel` | sends the master Excel of every saved scan (with the follow-status columns) |
-| `/follow` | queue one SMF follow run (15 people, ratio < 2); the extension picks it up like a scan and the bot reports the result |
+| `/follow [count] [ratio]`, `/follow all [count]`, `/follow @handle [count]` | queue one follow run on X: SMFs with ratio < `ratio`, every SMF in the master Excel, or the accounts `@handle` follows (count 1–100; values are saved as the new defaults, plain `/follow` reuses them). The extension (>= 1.7.0) picks it up like a scan and the bot reports the result |
 | `/smf_stop` (alias `/follow_stop`) | stop the running scan and/or follow run |
 | `/pause`, `/resume` | the master Auto-posting switch |
 | `/edit` (or ✏️ under a draft) | edit a draft's text: type the new text, or ask the AI to revise it ("shorter", "add a risk warning"); ↩ Hoàn tác undoes the last change |

@@ -39,6 +39,11 @@ WebSocket, and keeps its own history in SQLite. The bot keeps running exactly as
 
 ## Installation
 
+> **This portal now lives in the Web3Hub monorepo** (`modules/portal`). For the full setup —
+> portal, Telegram, Square auto-posting, the Chrome extensions, SMF — follow
+> [`SETUP.md`](../../SETUP.md) at the repo root. The clone URL and dependency notes below
+> date from the old standalone repo.
+
 **Requirements:** Python 3.9+, macOS or Linux (`bash` + `lsof`). No Binance API key, no
 Anthropic key, no separate bot checkout — the bot's engine is bundled in `bot/`.
 
