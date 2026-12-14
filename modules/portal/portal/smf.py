@@ -32,9 +32,16 @@ _lock = threading.Lock()
 _job: Optional[Dict[str, Any]] = None
 _follow: Optional[Dict[str, Any]] = None   # the follow run (separate from the scan job)
 
-# Follow rule: SMFs whose followers/following is below this are likely to follow back.
+# Follow rule: SMFs whose followers/following is below `max_ratio` are likely to follow back.
+# Both numbers are user settings (web panel or /follow <count> <ratio>), saved in follow_settings.json;
+# these are only the defaults and the allowed ranges.
 FOLLOW_MAX_RATIO = 2.0
-FOLLOW_BATCH = 15     # follows per run — fixed on purpose, X is quick to flag accounts that follow in bulk
+FOLLOW_BATCH = 15
+BATCH_RANGE = (1, 100)        # follows per run — X is quick to flag accounts that follow in bulk, keep it modest
+RATIO_RANGE = (0.1, 100.0)
+FOLLOW_MODES = ("ratio", "all", "following")  # ratio: SMFs with a known ratio below max_ratio; all: every SMF in the
+                                              # master Excel; following: the Following list of one X handle (`source`)
+NO_RATIO_CHECK = 1e9              # max_ratio sent to the extension in "all" mode (it then skips its own ratio check)
 FOLLOW_SPARE = 10     # extra candidates queued so skips (already followed, ratio changed...) don't shorten the run
 ACTED = {"followed", "requested", "unconfirmed"}                            # outcomes that count toward the batch
 SETTLED = {"followed", "requested", "unconfirmed", "already", "skipped", "gone"}  # never visited again
@@ -319,28 +326,97 @@ def _ledger_save(log: Dict[str, Dict[str, Any]]) -> None:
     tmp.replace(DATA_DIR / "follow_log.json")
 
 
+def follow_settings() -> Dict[str, Any]:
+    """The saved follow settings ({"batch", "max_ratio", "mode", "source"}), falling back to the defaults."""
+    out = {"batch": FOLLOW_BATCH, "max_ratio": FOLLOW_MAX_RATIO, "mode": "ratio", "source": ""}
+    if DATA_DIR is not None:
+        try:
+            raw = json.loads((DATA_DIR / "follow_settings.json").read_text(encoding="utf-8"))
+            out = validate_follow_settings(raw.get("batch", out["batch"]), raw.get("max_ratio", out["max_ratio"]),
+                                           raw.get("mode", out["mode"]), raw.get("source", ""), need_source=False)
+        except (OSError, ValueError, AttributeError, HTTPException):
+            pass
+    return out
+
+
+def validate_follow_settings(batch: Any, max_ratio: Any, mode: Any = "ratio", source: Any = "",
+                             need_source: bool = True) -> Dict[str, Any]:
+    try:
+        b, r = int(batch), float(max_ratio)
+    except (TypeError, ValueError):
+        raise HTTPException(422, "count must be a whole number and ratio a number")
+    if b != float(batch) or not BATCH_RANGE[0] <= b <= BATCH_RANGE[1]:
+        raise HTTPException(422, f"count must be a whole number from {BATCH_RANGE[0]} to {BATCH_RANGE[1]}")
+    if not RATIO_RANGE[0] <= r <= RATIO_RANGE[1]:
+        raise HTTPException(422, f"ratio must be from {RATIO_RANGE[0]:g} to {RATIO_RANGE[1]:g}")
+    if mode not in FOLLOW_MODES:
+        raise HTTPException(422, "mode must be 'ratio', 'all' or 'following'")
+    src = ""
+    if source:
+        try:
+            src = parse_handle(str(source))
+        except HTTPException:
+            raise HTTPException(422, "source must be a valid X handle, e.g. @nbaluong4101992")
+    if mode == "following" and not src and need_source:
+        raise HTTPException(422, "enter the X handle whose following list to follow")
+    return {"batch": b, "max_ratio": round(r, 2), "mode": mode, "source": src}
+
+
+def _resolve(batch: Any, max_ratio: Any, mode: Any, source: Any = None, need_source: bool = True) -> Dict[str, Any]:
+    """Saved settings with any given value overriding them (validated)."""
+    saved = follow_settings()
+    return validate_follow_settings(saved["batch"] if batch is None else batch,
+                                    saved["max_ratio"] if max_ratio is None else max_ratio,
+                                    saved["mode"] if mode is None else mode,
+                                    saved["source"] if source is None else source, need_source=need_source)
+
+
+def save_follow_settings(batch: Any, max_ratio: Any, mode: Any = "ratio", source: Any = "") -> Dict[str, Any]:
+    cfg = validate_follow_settings(batch, max_ratio, mode, source, need_source=False)
+    if DATA_DIR is not None:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = DATA_DIR / "follow_settings.tmp"
+        tmp.write_text(json.dumps(cfg), encoding="utf-8")
+        tmp.replace(DATA_DIR / "follow_settings.json")
+    return cfg
+
+
 def _follow_active() -> bool:
     return bool(_follow and _follow["status"] in ("running", "stopping") and time.time() - _follow["updated"] < 180)
 
 
-def _follow_candidates() -> List[Dict[str, Any]]:
-    """SMFs with a known ratio below FOLLOW_MAX_RATIO that were not followed/visited yet.
+def _settled(log: Dict[str, Dict[str, Any]]) -> set:
+    """Handles (lowercase) never to visit again: followed/visited, or failed twice."""
+    return {k for k, e in log.items()
+            if e.get("status") in SETTLED or (e.get("status") == "failed" and e.get("fails", 0) >= 2)}
+
+
+def _follow_candidates(max_ratio: Optional[float] = None, mode: Optional[str] = None) -> List[Dict[str, Any]]:
+    """SMFs not followed/visited yet: with a known ratio below `max_ratio` ("ratio" mode), or every SMF in the
+    master Excel, counts known or not ("all" mode). "following" mode has no list up front (the extension reads
+    it from X when the run starts), so it returns []. Defaults come from the saved settings.
     Most-listed first (the SMFs many accounts share are the most relevant), then lowest ratio."""
+    saved = follow_settings()
+    max_ratio = saved["max_ratio"] if max_ratio is None else max_ratio
+    mode = saved["mode"] if mode is None else mode
+    if mode == "following":
+        return []
     jobs = _all_jobs()
     if not jobs:
         return []
-    log = _ledger()
+    done = _settled(_ledger())
     out = []
     for r in _xlsx_module().master_rows(jobs):
         fl, fg = r["followers"], r["following"]
-        if fl is None or not fg or fl / fg >= FOLLOW_MAX_RATIO:
+        known = fl is not None and bool(fg)
+        if mode != "all" and (not known or fl / fg >= max_ratio):
             continue
-        e = log.get(r["handle"].lower())
-        if e and (e.get("status") in SETTLED or (e.get("status") == "failed" and e.get("fails", 0) >= 2)):
+        if r["handle"].lower() in done:
             continue
         out.append({"handle": r["handle"], "name": r["name"], "followers": fl, "following": fg,
-                    "ratio": round(fl / fg, 2), "sources": len(r["sources"])})
-    out.sort(key=lambda r: (-r["sources"], r["ratio"], r["handle"].lower()))
+                    "ratio": round(fl / fg, 2) if known else None, "sources": len(r["sources"])})
+    # most-listed first, then lowest known ratio; unknown ratios after known ones
+    out.sort(key=lambda r: (-r["sources"], r["ratio"] is None, r["ratio"] or 0, r["handle"].lower()))
     return out
 
 
@@ -353,9 +429,13 @@ def _follow_view(job: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 
 
 @router.get("/follow")
-def follow_overview() -> Dict[str, Any]:
-    """Everything the follow panel needs: rule, candidates, totals, recent actions, the current run."""
-    cands = _follow_candidates()
+def follow_overview(batch: Optional[int] = None, max_ratio: Optional[float] = None,
+                    mode: Optional[str] = None, source: Optional[str] = None) -> Dict[str, Any]:
+    """Everything the follow panel needs: rule, candidates, totals, recent actions, the current run.
+    `batch` / `max_ratio` / `mode` / `source` preview other values without saving them (the panel's inputs)."""
+    saved = follow_settings()
+    cfg = _resolve(batch, max_ratio, mode, source, need_source=False)
+    cands = _follow_candidates(cfg["max_ratio"], cfg["mode"])
     log = _ledger()
     stats: Dict[str, int] = {}
     for e in log.values():
@@ -363,27 +443,52 @@ def follow_overview() -> Dict[str, Any]:
     recent = sorted(log.values(), key=lambda e: e.get("at", ""), reverse=True)[:40]
     with _lock:
         job = _follow_view(_follow)
-    return {"rule": f"followers / following < {FOLLOW_MAX_RATIO:g}", "batch": FOLLOW_BATCH, "eligible": len(cands),
-            "next": cands[:FOLLOW_BATCH], "stats": stats, "recent": recent, "job": job}
+    return {"rule": _rule(cfg), "batch": cfg["batch"], "max_ratio": cfg["max_ratio"], "mode": cfg["mode"],
+            "source": cfg["source"], "saved": saved, "limits": {"batch": list(BATCH_RANGE), "max_ratio": list(RATIO_RANGE)},
+            "eligible": None if cfg["mode"] == "following" else len(cands), "next": cands[:cfg["batch"]],
+            "stats": stats, "recent": recent, "job": job}
 
 
-def start_follow_run() -> Dict[str, Any]:
-    """Queue one follow run (<= FOLLOW_BATCH follows). Shared by the web UI and the Telegram bot;
-    raises HTTPException(409) when it cannot start. The Chrome extension picks the run up."""
+def _rule(cfg: Dict[str, Any]) -> str:
+    if cfg["mode"] == "following":
+        return (f"accounts in @{cfg['source']}'s Following list" if cfg["source"] else "accounts in an X user's Following list") \
+            + " that you don't follow yet (ratio ignored)"
+    return ("every SMF in the master Excel (ratio ignored)" if cfg["mode"] == "all"
+            else f"followers / following < {cfg['max_ratio']:g}")
+
+
+def start_follow_run(batch: Optional[int] = None, max_ratio: Optional[float] = None,
+                     mode: Optional[str] = None, source: Optional[str] = None) -> Dict[str, Any]:
+    """Queue one follow run (<= `batch` follows). Values given here become the new saved settings; omitted ones
+    come from the saved settings. In "following" mode the queue starts empty: the extension first reads
+    x.com/<source>/following and posts the handles back (event "queue"). Shared by the web UI and the Telegram
+    bot; raises HTTPException(409/422) when it cannot start. The Chrome extension picks the run up."""
     global _follow
+    saved = follow_settings()
+    cfg = _resolve(batch, max_ratio, mode, source)
     with _lock:
         if _job and _job["status"] in ("running", "stopping") and time.time() - _job["updated"] < 180:
             raise HTTPException(409, "a scan is running — wait for it to finish")
         if _follow_active():
             raise HTTPException(409, "a follow run is already in progress")
-        cands = _follow_candidates()
-        if not cands:
-            raise HTTPException(409, f"no SMF left with ratio < {FOLLOW_MAX_RATIO:g} (scan more, or fetch missing counts)")
-        queue = cands[:FOLLOW_BATCH + FOLLOW_SPARE]
+        want = cfg["batch"] + max(FOLLOW_SPARE, cfg["batch"] // 2)
+        collect = None
+        if cfg["mode"] == "following":
+            queue: List[Dict[str, Any]] = []
+            collect = {"handle": cfg["source"], "want": want, "skip": sorted(_settled(_ledger()))[:5000]}
+        else:
+            cands = _follow_candidates(cfg["max_ratio"], cfg["mode"])
+            if not cands:
+                raise HTTPException(409, "every SMF in the master Excel was already followed or visited — scan more" if cfg["mode"] == "all"
+                                    else f"no SMF left with ratio < {cfg['max_ratio']:g} (scan more, raise the ratio, or fetch missing counts)")
+            queue = cands[:want]
+        if cfg != saved:
+            save_follow_settings(cfg["batch"], cfg["max_ratio"], cfg["mode"], cfg["source"])
         _follow = {"id": uuid.uuid4().hex[:12], "status": "running", "started": time.strftime("%Y-%m-%d %H:%M:%S"),
-                   "updated": time.time(), "batch": FOLLOW_BATCH, "max_ratio": FOLLOW_MAX_RATIO,
-                   "queue": queue, "results": [], "acted": 0, "current": None, "note": "", "seen": False}
-        return {"id": _follow["id"], "queued": len(queue)}
+                   "updated": time.time(), "batch": cfg["batch"], "mode": cfg["mode"], "source": cfg["source"],
+                   "max_ratio": cfg["max_ratio"] if cfg["mode"] == "ratio" else NO_RATIO_CHECK,
+                   "collect": collect, "queue": queue, "results": [], "acted": 0, "current": None, "note": "", "seen": False}
+        return {"id": _follow["id"], "queued": len(queue), "collect": bool(collect)}
 
 
 def stop_follow_run() -> Optional[str]:
@@ -401,10 +506,19 @@ def follow_snapshot() -> Optional[Dict[str, Any]]:
         return _follow_view(_follow)
 
 
+class FollowStartIn(BaseModel):
+    batch: Optional[int] = None
+    max_ratio: Optional[float] = None
+    mode: Optional[str] = None
+    source: Optional[str] = Field(default=None, max_length=200)
+
+
 @router.post("/follow/jobs")
-def start_follow(request: Request, x_hub_action: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+def start_follow(request: Request, body: Optional[FollowStartIn] = None,
+                 x_hub_action: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     _guard(request, x_hub_action, "smf-follow")
-    return start_follow_run()
+    b = body or FollowStartIn()
+    return start_follow_run(b.batch, b.max_ratio, b.mode, b.source)
 
 
 @router.get("/follow/current")
@@ -420,6 +534,8 @@ class FollowEventIn(BaseModel):
     note: str = ""
     followers: Optional[int] = Field(default=None, ge=0, le=10**10)
     following: Optional[int] = Field(default=None, ge=0, le=10**10)
+    handles: List[Dict[str, str]] = Field(default_factory=list, max_length=1000)   # "queue": [{handle, name}]
+    seen: int = Field(default=0, ge=0, le=100000)                                 # "queue": cells looked at
 
 
 @router.post("/follow/jobs/{job_id}/events")
@@ -433,6 +549,26 @@ def follow_event(job_id: str, ev: FollowEventIn, request: Request,
         job["updated"] = time.time()
         job["seen"] = True      # the extension is alive and working on it
         queued = {q["handle"].lower() for q in job["queue"]}
+        if ev.type == "queue" and job.get("collect") and job["status"] == "running" and not job["queue"]:
+            # the extension read x.com/<source>/following: keep valid, new, not-yet-followed handles
+            col = job["collect"]
+            skip, seen_h, queue = set(col["skip"]) | {col["handle"].lower()}, set(), []
+            for x in ev.handles:
+                h = str(x.get("handle", "")).lstrip("@")
+                if not HANDLE_RE.match(h) or h.lower() in skip or h.lower() in seen_h:
+                    continue
+                seen_h.add(h.lower())
+                queue.append({"handle": h, "name": str(x.get("name", ""))[:80], "followers": None, "following": None,
+                              "ratio": None, "sources": 0})
+                if len(queue) >= col["want"]:
+                    break
+            job["queue"] = queue
+            job["note"] = f"Read {ev.seen} accounts from @{col['handle']}'s Following list · {len(queue)} new to follow"
+            if not queue:
+                job["status"], job["current"] = "done", None
+                job["note"] = (ev.note[:200] if ev.note else
+                               f"No one new to follow in @{col['handle']}'s Following list ({ev.seen} accounts read).")
+            return {"stop": job["status"] != "running", "queue": queue}
         if ev.type == "current" and ev.handle.lower() in queued:
             job["current"] = ev.handle
         elif ev.type == "note":

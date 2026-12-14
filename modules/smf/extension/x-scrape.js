@@ -111,7 +111,8 @@ async function followProfile(handle, maxRatio) {
 
   const counts = readCounts(handle);
   const extra = { followers: counts.followers, following: counts.following };
-  if (counts.followers !== null && counts.following !== null &&
+  // maxRatio >= 1e9 = "follow every SMF in the Excel" mode: no ratio check at all.
+  if (maxRatio < 1e9 && counts.followers !== null && counts.following !== null &&
       (counts.following === 0 || counts.followers / counts.following >= maxRatio)) {
     return { ...extra, outcome: 'skipped', note: `ratio is now ${counts.following ? (counts.followers / counts.following).toFixed(1) : '∞'}` };
   }
@@ -132,7 +133,53 @@ async function followProfile(handle, maxRatio) {
   return { ...extra, outcome: pending ? 'requested' : 'unconfirmed', note: toast };
 }
 
+// ---- read x.com/<handle>/following ----
+// Scrolls the Following list and returns up to `want` accounts the logged-in user does not follow yet
+// (their button is "Follow", not "Following"), leaving out handles in `skip`. Only cells in the main
+// column count: the "Who to follow" box on the right uses the same UserCell markup.
+async function collectFollowing(handle, want, skip) {
+  const skipSet = new Set((skip || []).map(h => String(h).toLowerCase()));
+  skipSet.add(handle.toLowerCase());
+  const column = () => document.querySelector('[data-testid="primaryColumn"]');
+  const cells = () => [...(column() || document).querySelectorAll('[data-testid="UserCell"]')];
+  const t0 = Date.now();
+  while (Date.now() - t0 < 20000 && !cells().length) {
+    await sleep(700);
+    const text = document.body.innerText || '';
+    if (/doesn.t exist|account suspended|tài khoản không tồn tại|tài khoản đã bị đình chỉ/i.test(text)) {
+      return { ok: false, list: [], seen: 0, note: `@${handle} does not exist or is suspended` };
+    }
+  }
+  if (!cells().length) {
+    return { ok: false, list: [], seen: 0, note: `@${handle}'s Following list did not load (protected account, empty list, or not logged in to X?)` };
+  }
+  const out = new Map(), seen = new Set();
+  let idle = 0;
+  for (let i = 0; i < 120 && out.size < want && idle < 4; i++) {
+    const before = seen.size;
+    for (const cell of cells()) {
+      const a = [...cell.querySelectorAll('a[href^="/"]')].find(x => /^\/[A-Za-z0-9_]{1,15}$/.test(x.getAttribute('href')));
+      if (!a) continue;
+      const h = a.getAttribute('href').slice(1), key = h.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const btn = cell.querySelector(BTN);
+      if (!btn || isUnfollow(btn) || skipSet.has(key)) continue;    // own account, already following, or done before
+      out.set(key, { handle: h, name: (a.textContent || '').trim().slice(0, 80) });
+      if (out.size >= want) break;
+    }
+    idle = seen.size === before ? idle + 1 : 0;                      // nothing new after a scroll: end of the list
+    window.scrollBy({ top: Math.round(window.innerHeight * 0.8) });
+    await sleep(1500 + Math.random() * 1200);
+  }
+  return { ok: true, list: [...out.values()], seen: seen.size };
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
+  if (msg && msg.type === 'smf-following' && typeof msg.handle === 'string') {
+    collectFollowing(msg.handle, Math.max(1, Math.min(500, Number(msg.want) || 20)), msg.skip).then(respond);
+    return true;
+  }
   if (msg && msg.type === 'smf-follow' && typeof msg.handle === 'string') {
     followProfile(msg.handle, Number(msg.maxRatio) || 2).then(respond);
     return true;

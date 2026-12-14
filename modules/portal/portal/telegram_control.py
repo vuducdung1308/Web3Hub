@@ -8,7 +8,8 @@ only ever listens to the one chat in TELEGRAM_CHAT_ID; every other chat is ignor
     Replying to a draft message with new text edits the draft.
   * Commands do things on request — each one asks for a confirmation button first:
         /post [#hashtag] [acc2] | news | signals   write a post (drafted for approval)
-        /follow, /follow_stop                      the SMF follow run (15 people)
+        /follow [all|@handle] [count] [ratio], /follow_stop  the follow run (all = whole SMF Excel; @handle = that
+                                                   user's Following list; values saved as defaults)
         /pause, /resume                            master switch of the auto pipelines
     Read-only: /status, /drafts, /help.
 """
@@ -43,7 +44,7 @@ COMMANDS = [
     ("image", "Đổi ảnh của bản nháp: vẽ lại, vẽ theo yêu cầu, hoặc gửi ảnh của bạn"),
     ("scan", "Quét SMF của một tài khoản X: /scan @handle [độ sâu] [max=N] [pace=...] [ratio=N]"),
     ("excel", "Gửi file Excel tổng của tất cả SMF đã quét"),
-    ("follow", "Chạy follow SMF (ratio < 2, 15 người)"),
+    ("follow", "Follow: /follow 30 1.5 (ratio), /follow all 50 (cả Excel), /follow @handle 20 (following của handle)"),
     ("smf_stop", "Dừng lượt quét hoặc follow SMF đang chạy"),
     ("status", "Trạng thái các pipeline, nháp, follow"),
     ("drafts", "Gửi lại các bản nháp đang chờ duyệt"),
@@ -103,7 +104,10 @@ HELP = """Lệnh (mọi lệnh làm thay đổi gì đều hỏi xác nhận tr�
 /edit — sửa bản nháp: tự gõ lại hoặc nhờ AI sửa theo yêu cầu ("ngắn hơn", "thêm cảnh báo rủi ro"...)
 /scan @handle [độ sâu 1-3] [max=30] [pace=slow] [ratio=40] — quét Kaito Top Smart Followers của một tài khoản X (xong gửi file Excel). Chỉ gõ /scan thì bot hỏi handle.
 /excel — gửi file Excel tổng của mọi SMF đã quét
-/follow — chạy 1 lượt follow SMF (ratio < 2, tối đa 15 người)
+/follow [số người] [ratio] — chạy 1 lượt follow SMF có ratio thấp, vd /follow 30 1.5
+/follow all [số người] — follow cả file Excel SMF (mọi ratio), vd /follow all 50
+/follow @handle [số người] — follow những người mà @handle đang follow, vd /follow @nbaluong4101992 20
+(bỏ trống = dùng giá trị đã lưu; giá trị mới được lưu làm mặc định)
 /smf_stop (hoặc /follow_stop) — dừng lượt quét hoặc follow đang chạy
 /calls — các lệnh tín hiệu đã đăng và đang được theo dõi (giá, SL, TP)
 /update — viết ngay bài cập nhật giá/SL/TP của các lệnh đang mở (bản nháp gửi về đây để duyệt). Bot cũng tự gửi bản nháp khi lệnh chạm TP1/TP2/SL, và một bản cập nhật mỗi ngày.
@@ -940,24 +944,73 @@ class TelegramControl:
         await self._ask(f"{desc}\n{self._post_mode()}", action)
 
     async def _cmd_follow(self, args: List[str]) -> None:
+        from fastapi import HTTPException
         from . import smf
-        n = len(smf._follow_candidates())
+        saved = smf.follow_settings()
+        batch, ratio, mode, source = saved["batch"], saved["max_ratio"], saved["mode"], saved["source"]
+        try:
+            if args and (args[0].startswith("@") or "x.com/" in args[0] or "twitter.com/" in args[0]):
+                mode, source, args = "following", args[0], args[1:]
+            elif args and args[0].lower() == "following" and len(args) > 1:
+                mode, source, args = "following", args[1], args[2:]
+            elif args and args[0].lower() in ("all", "excel", "tatca", "file"):
+                mode, args = "all", args[1:]
+            elif args and args[0].lower() in ("ratio", "low"):
+                mode, args = "ratio", args[1:]
+            elif args:
+                mode = "ratio"           # /follow 30 1.5 always means the ratio rule
+            for i, a in enumerate(args):
+                k, _, v = a.partition("=")
+                if k in ("ratio", "r"):
+                    ratio = float(v.replace(",", "."))
+                elif k in ("count", "n", "so"):
+                    batch = int(v)
+                elif a.isdigit() and i == 0:
+                    batch = int(a)
+                else:
+                    ratio = float(a.replace(",", "."))
+            cfg = smf.validate_follow_settings(batch, ratio, mode, source)
+        except (ValueError, HTTPException) as exc:
+            detail = exc.detail if isinstance(exc, HTTPException) else f"không hiểu “{exc}”"
+            await asyncio.to_thread(self.send, f"⚠️ {detail}\nCách dùng: /follow [số người] [ratio], ví dụ /follow 30 1.5; /follow all 50 để follow cả file Excel; "
+                                    "/follow @handle 20 để follow những người @handle đang follow "
+                                    f"(số người {smf.BATCH_RANGE[0]}–{smf.BATCH_RANGE[1]}). Đang lưu: {saved['batch']} người, "
+                                    + ("cả file Excel." if saved["mode"] == "all" else
+                                       f"following của @{saved['source']}." if saved["mode"] == "following" else
+                                       f"ratio < {saved['max_ratio']:g}."))
+            return
+        n = len(smf._follow_candidates(cfg["max_ratio"], cfg["mode"]))
+        if cfg["mode"] == "following":
+            n = -1                       # the list is read from X when the run starts
+        if not n and cfg["mode"] == "all":
+            await asyncio.to_thread(self.send, "Mọi SMF trong file Excel đã được follow hoặc đã ghé qua. Hãy quét thêm tài khoản.")
+            return
         if not n:
-            await asyncio.to_thread(self.send, "Không còn SMF nào có ratio < 2 chưa follow. Hãy quét thêm hoặc lấy thêm số followers/following.")
+            await asyncio.to_thread(self.send, f"Không còn SMF nào có ratio < {cfg['max_ratio']:g} chưa follow. "
+                                    "Hãy quét thêm, tăng ratio (vd /follow 15 3) hoặc lấy thêm số followers/following.")
             return
 
         async def action() -> str:
-            from fastapi import HTTPException
             try:
-                r = smf.start_follow_run()
+                r = smf.start_follow_run(cfg["batch"], cfg["max_ratio"], cfg["mode"], cfg["source"])
             except HTTPException as exc:
                 return f"⚠️ Không bắt đầu được: {exc.detail}"
             self._follow_watch = {"id": r["id"], "t": time.time(), "warned": False}
-            return (f"👥 Đã tạo lượt follow (danh sách {r['queued']} người, dừng khi đủ {smf.FOLLOW_BATCH}). "
+            if r.get("collect"):
+                return (f"👥 Đã tạo lượt follow: extension sẽ mở x.com/{cfg['source']}/following, lấy những người bạn chưa follow "
+                        f"rồi follow tối đa {cfg['batch']} người. Extension nhận trong ≤ 30 giây; xong mình báo kết quả.")
+            return (f"👥 Đã tạo lượt follow (danh sách {r['queued']} người, dừng khi đủ {cfg['batch']}). "
                     "Extension trong Chrome sẽ nhận trong ≤ 30 giây; xong mình báo kết quả.")
 
-        await self._ask(f"Follow tối đa {smf.FOLLOW_BATCH} SMF (ratio < {smf.FOLLOW_MAX_RATIO:g}) bằng tài khoản X trong Chrome của bạn.\n"
-                        f"Đang có {n} người đủ điều kiện. Mỗi người cách nhau ~25–55 giây.", action)
+        warn = "\n⚠️ Trên 30 người/lượt, X dễ đánh dấu tài khoản follow hàng loạt." if cfg["batch"] > 30 else ""
+        if cfg["mode"] == "following":
+            await self._ask(f"Follow tối đa {cfg['batch']} người trong danh sách Following của @{cfg['source']} (mọi ratio) "
+                            f"bằng tài khoản X trong Chrome của bạn.\nNgười bạn đã follow sẽ được bỏ qua. "
+                            f"Mỗi người cách nhau ~25–55 giây.{warn}", action)
+            return
+        rule = "từ cả file Excel SMF, mọi ratio" if cfg["mode"] == "all" else f"ratio < {cfg['max_ratio']:g}"
+        await self._ask(f"Follow tối đa {cfg['batch']} SMF ({rule}) bằng tài khoản X trong Chrome của bạn.\n"
+                        f"Đang có {n} người đủ điều kiện. Mỗi người cách nhau ~25–55 giây.{warn}", action)
 
     async def _cmd_smf_stop(self, args: List[str]) -> None:
         from . import smf

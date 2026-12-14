@@ -116,6 +116,22 @@
         <span class="pill" id="fPill"><span class="pip"></span><span id="fText">idle</span></span>
         <span id="fLine" class="src"></span>
         <span class="grow"></span>
+        <label title="Low ratio: only SMFs whose followers ÷ following is known and below Max ratio. Whole Excel: every SMF in the master Excel (all saved scans), ratio known or not.">Who
+          <select id="fMode">
+            <option value="ratio">Low ratio only</option>
+            <option value="all">Whole SMF Excel</option>
+            <option value="following">Following list of an X user</option>
+          </select>
+        </label>
+        <label id="fSourceWrap" hidden title="The X account whose Following list to go through, e.g. @nbaluong4101992 or an x.com link.">X handle
+          <input id="fSource" type="text" placeholder="@handle" style="width:170px" />
+        </label>
+        <label title="How many accounts to follow in this run (1–100). Saved as the default when the run starts.">Follow count
+          <input id="fBatch" type="number" min="1" max="100" step="1" style="width:80px" />
+        </label>
+        <label id="fRatioWrap" title="Only follow SMFs whose followers ÷ following is below this (0.1–100). Lower = more likely to follow back.">Max ratio
+          <input id="fRatio" type="number" min="0.1" max="100" step="0.1" style="width:80px" />
+        </label>
         <button class="btn ghost" id="fStop" hidden>Stop</button>
         <button class="btn" id="fStart">Follow next 15</button>
       </div>
@@ -182,7 +198,7 @@
       const r = await ext('smf-ping');
       const pill = $('extPill'), ok = !!(r && r.ok);
       pill.className = 'pill ' + (ok ? 'ok' : 'warn');
-      const old = ok && r.version !== '1.6.0';
+      const old = ok && r.version !== '1.7.0';
       pill.className = 'pill ' + (ok && !old ? 'ok' : 'warn');
       $('extText').textContent = !ok ? 'extension not detected' : old ? 'extension v' + r.version + ' is outdated — reload it in chrome://extensions' : 'extension connected · v' + r.version;
       $('installBanner').hidden = ok;
@@ -343,7 +359,13 @@
 
 
     // ---- follow low-ratio SMFs ----
-    let fJob = null, fData = null, fTimer = null;
+    let fJob = null, fData = null, fTimer = null, fInit = false;
+    function fParams() {
+      const b = $('fBatch').value.trim(), r = $('fRatio').value.trim(), q = new URLSearchParams();
+      if (b) q.set('batch', b); if (r) q.set('max_ratio', r); q.set('mode', $('fMode').value);
+      const src = $('fSource').value.trim(); if (src) q.set('source', src);
+      return q;
+    }
     const FSTATE = { running: ['warn', 'Following'], stopping: ['warn', 'Stopping'], done: ['ok', 'Finished'], stopped: ['warn', 'Stopped'], stalled: ['bad', 'No activity — extension stopped?'] };
     const FOUT = { followed: ['ok', 'followed'], requested: ['ok', 'request sent'], unconfirmed: ['warn', 'clicked, not confirmed'], already: ['', 'already following'],
                    skipped: ['', 'skipped'], gone: ['', 'account gone'], error: ['bad', 'error'], blocked: ['bad', 'X refused'] };
@@ -365,13 +387,19 @@
       const scanActive = !!job && (job.status === 'running' || job.status === 'stopping');
       const [tone, label] = j ? (FSTATE[j.status] || ['warn', j.status]) : ['', 'idle'];
       $('fPill').className = 'pill ' + tone; $('fText').textContent = label;
-      $('fStart').disabled = active || scanActive || !d.eligible;
+      $('fStart').disabled = active || scanActive || (d.mode === 'following' ? !d.source : !d.eligible);
       $('fStop').hidden = !active;
-      $('fStart').textContent = 'Follow next ' + Math.min(d.batch, d.eligible || d.batch);
+      if (!fInit) { $('fBatch').value = d.batch; $('fRatio').value = d.max_ratio; $('fMode').value = d.mode; $('fSource').value = d.source ? '@' + d.source : ''; fInit = true; }
+      $('fBatch').disabled = $('fRatio').disabled = $('fMode').disabled = $('fSource').disabled = active;
+      $('fRatioWrap').hidden = d.mode !== 'ratio';
+      $('fSourceWrap').hidden = d.mode !== 'following';
+      $('fStart').textContent = 'Follow next ' + (d.mode === 'following' ? d.batch : Math.min(d.batch, d.eligible || d.batch));
       const st = d.stats || {};
-      $('fHint').textContent = 'Rule: ' + d.rule + ' (people who follow far more accounts than follow them tend to follow back). ' + d.eligible
-        + ' SMFs eligible · followed ' + ((st.followed || 0) + (st.requested || 0) + (st.unconfirmed || 0)) + ' so far · at most ' + d.batch
-        + ' per run, ~25–55 s apart, in your own Chrome (logged in to X). The ratio is re-read on each profile before following. '
+      $('fHint').textContent = 'Rule: ' + d.rule + (d.mode === 'ratio' ? ' (people who follow far more accounts than follow them tend to follow back). ' : '. ')
+        + (d.mode === 'following' ? 'The list is read from X when the run starts. ' : d.eligible + ' SMFs eligible · ') + 'followed ' + ((st.followed || 0) + (st.requested || 0) + (st.unconfirmed || 0)) + ' so far · at most ' + d.batch
+        + ' per run, ~25–55 s apart, in your own Chrome (logged in to X). '
+        + (d.mode === 'ratio' ? 'The ratio is re-read on each profile before following. ' : 'Already-followed accounts are skipped; run again for the next batch. ')
+        + (d.batch > 30 ? 'More than 30 per run makes X more likely to flag the account. ' : '')
         + (scanActive ? 'A scan is running — wait for it to finish.' : '');
       $('fBarWrap').hidden = !j; if (j) $('fBar').style.width = Math.min(100, Math.round(100 * j.acted / j.batch)) + '%';
       $('fLine').textContent = j ? j.acted + ' / ' + j.batch + ' followed' + (j.current && active ? ' · now @' + j.current : '') : '';
@@ -383,12 +411,16 @@
         if (rows.length) box.append(fTable(rows, [['Account'], ['Result'], ['Note'], ['Time']]));
         else box.append(el('div', 'hint', 'Starting…'));
       } else if (d.next.length) {
-        box.append(el('div', 'hint', 'Next in line (most-listed SMFs first, then lowest ratio):'));
+        box.append(el('div', 'hint', 'Next in line (most-listed SMFs first, then lowest ratio' + (d.mode === 'all' ? ', unknown ratio last' : '') + '):'));
         box.append(fTable(d.next.map(r => [hCell(r.handle), el('td', null, r.name), el('td', 'num', num(r.following)), el('td', 'num', num(r.followers)),
-          el('td', 'num', String(r.ratio)), el('td', 'n', String(r.sources))]),
+          el('td', 'num', r.ratio == null ? '–' : String(r.ratio)), el('td', 'n', String(r.sources))]),
           [['Account'], ['Name'], ['Following', 'num'], ['Followers', 'num'], ['Ratio', 'num'], ['Listed by', 'num']]));
       } else {
-        box.append(el('div', 'hint', 'No SMF with a known ratio below 2 is left. Scan more, or use “Fetch missing counts”.'));
+        box.append(el('div', 'hint', d.mode === 'following'
+          ? (d.source ? 'When you start, the extension opens x.com/' + d.source + '/following, picks up to ' + d.batch + ' accounts you don\'t follow yet, then follows them one by one.'
+                      : 'Enter the X handle whose Following list you want to follow.')
+          : d.mode === 'all' ? 'Every SMF in the Excel was already followed or visited. Scan more accounts.'
+          : 'No SMF with a known ratio below ' + d.max_ratio + ' is left. Raise the max ratio, pick “Whole SMF Excel”, scan more, or use “Fetch missing counts”.'));
       }
       $('fHist').hidden = !d.recent.length;
       const hb = $('fHistBody'); hb.replaceChildren();
@@ -397,18 +429,23 @@
     }
     async function pollFollow() {
       clearTimeout(fTimer);
-      try { fData = await api('/api/hub/smf/follow'); fJob = fData.job; } catch (_) { /* hub restarting */ }
+      try { fData = await api('/api/hub/smf/follow' + (fInit ? '?' + fParams() : '')); fJob = fData.job; $('fNote').hidden = true; }
+      catch (e) { if (fInit && /batch|max_ratio|count|ratio|handle/i.test(e.message)) { $('fNote').hidden = false; $('fNote').textContent = e.message; } }
       renderFollow();
       fTimer = setTimeout(pollFollow, fJob && (fJob.status === 'running' || fJob.status === 'stopping') ? 2000 : 10000);
     }
     $('fStart').onclick = async () => {
       $('fNote').hidden = true;
       if (!(await checkExt())) { $('fHint').textContent = 'Install / reload the extension first (see the yellow box above).'; return; }
-      if (!confirm('This will follow up to ' + fData.batch + ' accounts on X from your logged-in Chrome profile, one by one, a few seconds apart.\n\nContinue?')) return;
-      try { await api('/api/hub/smf/follow/jobs', { method: 'POST', headers: { 'X-Hub-Action': 'smf-follow' } }); }
+      const batch = Number($('fBatch').value), maxRatio = Number($('fRatio').value), mode = $('fMode').value, source = $('fSource').value.trim();
+      const what = mode === 'following' ? 'from ' + source + '\'s Following list, any ratio' : mode === 'all' ? 'from the whole SMF Excel, any ratio' : 'ratio < ' + maxRatio;
+      if (!confirm('This will follow up to ' + batch + ' accounts (' + what + ') on X from your logged-in Chrome profile, one by one, a few seconds apart.'
+        + (batch > 30 ? '\n\nMore than 30 in one run makes X more likely to flag the account.' : '') + '\n\nContinue?')) return;
+      try { await api('/api/hub/smf/follow/jobs', { method: 'POST', headers: { 'X-Hub-Action': 'smf-follow', 'Content-Type': 'application/json' },
+                                                   body: JSON.stringify({ batch, max_ratio: maxRatio, mode, source: mode === 'following' ? source : null }) }); }
       catch (e) { $('fNote').hidden = false; $('fNote').textContent = 'Could not start: ' + e.message; return; }
       const r = await ext('smf-follow-run', 4000);
-      if (!r || !r.ok) { $('fNote').hidden = false; $('fNote').textContent = 'The extension did not respond — reload the extension (v1.6.0) and this page.'; }
+      if (!r || !r.ok) { $('fNote').hidden = false; $('fNote').textContent = 'The extension did not respond — reload the extension (v1.7.0) and this page.'; }
       pollFollow();
     };
     $('fStop').onclick = async () => {
@@ -417,6 +454,8 @@
       pollFollow();
     };
 
+    let fDebounce = null;
+    ['fBatch', 'fRatio', 'fMode', 'fSource'].forEach(id => $(id).addEventListener('input', () => { clearTimeout(fDebounce); fDebounce = setTimeout(pollFollow, 400); }));
     $('root').addEventListener('keydown', e => { if (e.key === 'Enter') $('start').click(); });
     setTimeout(checkExt, 400); setInterval(checkExt, 15000);
     poll(); pollFollow();

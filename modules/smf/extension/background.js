@@ -145,7 +145,7 @@ async function runJob() {
 }
 
 
-// ---- follow SMFs with a low ratio (the hub picks the list; 15 follows per run) ----
+// ---- follow run: SMFs from the hub's list, or the Following list of one X handle (read here first) ----
 const FOLLOW_GAP = [25000, 55000];     // pause after an actual follow
 const SKIP_GAP = [4000, 8000];         // pause after a profile we only looked at
 async function runFollow() {
@@ -155,7 +155,22 @@ async function runFollow() {
   let tabId = null, outcome = 'done', errors = 0;
   try {
     tabId = (await chrome.tabs.create({ url: 'about:blank', active: false })).id;
-    for (const item of job.queue) {
+    let queue = job.queue;
+    if (job.collect && !queue.length) {                                    // "following" mode: read the list first
+      const src = job.collect.handle;
+      await hubEvent(job.id, { type: 'note', note: `Reading @${src}'s Following list…` }, B);
+      await navigate(tabId, `https://x.com/${src}/following`);
+      let res = { ok: false, list: [], seen: 0, note: 'the Following page did not answer' };
+      for (let i = 0; i < 6; i++) {
+        try { res = await chrome.tabs.sendMessage(tabId, { type: 'smf-following', handle: src, want: job.collect.want, skip: job.collect.skip }); break; }
+        catch (_) { await sleep(1000); }                                   // content script not ready yet
+      }
+      const ctl = await hubEvent(job.id, { type: 'queue', handles: res.list || [], seen: res.seen || 0, note: res.ok ? '' : (res.note || '') }, B);
+      if (ctl.stop) return;                                                // nothing new to follow (the hub closed the run)
+      queue = ctl.queue || [];
+      if (await sleepAlive(job.id, rnd(SKIP_GAP), B)) { outcome = 'stopped'; queue = []; }
+    }
+    for (const item of queue) {
       const handle = item.handle;
       if ((await hubEvent(job.id, { type: 'current', handle }, B)).stop) { outcome = 'stopped'; break; }
       let res = { outcome: 'error', note: 'profile did not load' };
@@ -172,7 +187,7 @@ async function runFollow() {
       errors = res.outcome === 'error' ? errors + 1 : 0;
       if (res.outcome === 'blocked') { outcome = 'stopped'; break; }       // X pushed back: stop, never retry in a loop
       if (errors >= 3) { await hubEvent(job.id, { type: 'note', note: 'Three profiles in a row failed to load — paused.' }, B); outcome = 'stopped'; break; }
-      if (ctl.stop) break;                                                  // batch of 15 reached, or Stop pressed
+      if (ctl.stop) break;                                                  // the run's follow count reached, or Stop pressed
       if (await sleepAlive(job.id, rnd(['followed', 'requested', 'unconfirmed'].includes(res.outcome) ? FOLLOW_GAP : SKIP_GAP), B)) { outcome = 'stopped'; break; }
     }
   } catch (_) {
